@@ -11,6 +11,10 @@ jobs:
   lab:
     runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,7 +26,6 @@ jobs:
       - name: accept
         env:
           SIGI_LAB: "1"
-          NOWAKE: "1"
         run: python tests/windows/acceptance.py
       - if: always()
         shell: pwsh

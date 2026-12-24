@@ -333,7 +333,7 @@ def test_type_tab_goes_to_the_next_field(lab, monkeypatch):
     s.act("type", {"text": "a\tb"})
     assert pc.did == [("write", "a"), ("key", 9, True), ("key", 9, False), ("write", "b")]
     pc.did.clear()
-    monkeypatch.setattr(s, "_in_password", lambda: ("key", 9, False) in pc.did)     # the next field is a password
+    monkeypatch.setattr(s, "_focus", lambda: "password" if ("key", 9, False) in pc.did else "field")     # the next field is a password
     with pytest.raises(RuntimeError, match="password"):
         s.act("type", {"text": "user\tsecret"})
     assert pc.typed() == "user"
@@ -366,7 +366,7 @@ def test_clipboard_he_changed_is_left_alone(lab):
                                     ("key", {"text": "shift+Insert"}), ("hold_key", {"text": "a"})])
 def test_password_field(lab, monkeypatch, name, a):
     s, pc = lab()
-    monkeypatch.setattr(s, "_in_password", lambda: True)
+    monkeypatch.setattr(s, "_focus", lambda: "password")
     with pytest.raises(RuntimeError, match="password"):
         s.act(name, a)
     assert not pc.did
@@ -381,7 +381,7 @@ def test_password_check_unsure_means_no(monkeypatch):
     def hangs(*a, **k):
         raise TimeoutError
     monkeypatch.setattr(S, "uia_call", hangs)
-    assert S.Screen._in_password()
+    assert S.Screen._focus() == "busy"
 
 
 @pytest.mark.parametrize("name", ["type", "key", "hold_key"])
@@ -608,7 +608,7 @@ def test_run_box_scripts_and_terminal_paste(lab, monkeypatch):
         s.act("right_click", {"coordinate": [5, 5]})
     assert not [d for d in pc.did if d[0] != "move"]
     pc.kind = "Chrome_WidgetWin_1"                                            # the terminal inside VS Code
-    monkeypatch.setattr(s, "_in_password", lambda: "terminal")
+    monkeypatch.setattr(s, "_focus", lambda: "terminal")
     with pytest.raises(RuntimeError, match="terminal"):
         s.act("type", {"text": "ls"})
     assert S.writes(["ctrl", "shift", "v"])

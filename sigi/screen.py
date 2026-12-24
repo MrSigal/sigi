@@ -27,11 +27,11 @@ class Stopped(Exception):
 def wait(sec):
     """Sleep that ends at once, with Stopped, when he says stop."""
     end = time.monotonic() + sec
-    while sec > 0.05 and not STOP.is_set():                 # an Event is only looked at every 16 ms on Windows
-        STOP.wait(sec - 0.03)
-        sec = end - time.monotonic()
-    while sec > 0 and not STOP.is_set():                    # sleep() is exact
-        time.sleep(min(sec, 0.01))
+    while sec > 0.001 and not STOP.is_set():
+        if sec > 0.05:                                      # an Event can come 16 ms late on Windows; sleep() is exact
+            STOP.wait(sec - 0.03)
+        else:
+            time.sleep(min(sec, 0.025))
         sec = end - time.monotonic()
     if STOP.is_set():
         raise Stopped()
@@ -415,8 +415,9 @@ def _ask_focus():
     web = c.FrameworkId in ("Chrome", "Gecko")
     if kind == "DocumentControl" and not web:               # Word, the new Notepad
         return "field"
-    try:
-        if not c.GetValuePattern().IsReadOnly:
+    try:                                                    # chat boxes in web pages are often only a "group"
+        if (c.GetPattern(auto.PatternId.TextEditPattern) and not c.GetLegacyIAccessiblePattern().State & 0x40) if web \
+                else not c.GetValuePattern().IsReadOnly:
             return "field"
     except Exception:
         pass
@@ -577,6 +578,7 @@ class Screen:
         self.seen = None                    # that picture itself
         self.acted = 0.0                    # when the last mouse or keyboard action ended
         self._clicked = -9.0                # when the last click ended
+        self._stays = False                 # the last action can't have moved the focus or opened anything
         self._woke, self._mute = None, None # the question sent ahead to the browser; a window that never answers
         self._down = {}                     # what we hold down right now: ("key", vk) / ("button", name)
         self._aside = False                 # the box is hidden because a click goes under it
@@ -608,7 +610,7 @@ class Screen:
                 return shot
             if last is not None and now - self.acted >= 0.15 and shot.changed(last) < 0.003:
                 effect = shot.changed(self.seen)            # little or nothing happened: maybe it is still coming
-                if now - start >= (0 if effect > 0.02 else longest if opening else 0.3 if effect > 0.0003 else 0.5):
+                if now - start >= (0 if effect > 0.02 or self._stays and effect > 0.0003 else longest if opening else 0.3 if effect > 0.0003 else 0.5):
                     return shot
             last = shot
             wait(0.05)
@@ -790,7 +792,8 @@ class Screen:
     # ------------------------------------------------ guards
     def _keyboard_ready(self, typing):
         """The keys go to his window, never into a terminal, and no text into a password field."""
-        wait(0.08 - (time.monotonic() - self.acted))        # the click before this must have moved the focus
+        if not self._stays:
+            wait(0.08 - (time.monotonic() - self.acted))    # the click before this must have moved the focus
         step_aside()
         self._no_terminal()
         if typing:
@@ -816,12 +819,12 @@ class Screen:
         def ask():
             import uiautomation as auto
             c = auto.GetFocusedControl()
-            for _ in range(3):
-                c = c and c.GetParentControl()
-                if c and (c.ControlTypeName in ("ListItemControl", "DataItemControl", "TreeItemControl")
-                          or c.AutomationId == "FileNameControlHost"):
-                    return True
-            return False
+            if not c or c.ControlTypeName != "EditControl":
+                return False
+            up = c.GetParentControl()
+            return c.ClassName == "UIRenameTextElement" or bool(up) and (
+                up.AutomationId == "FileNameControlHost"
+                or up.ControlTypeName in ("ListControl", "ListItemControl", "DataItemControl", "TreeControl", "TreeItemControl"))
         try:
             return uia_call(ask, 1.5, stoppable=True)
         except Stopped:
@@ -902,6 +905,9 @@ class Screen:
         finally:
             self.acted = time.monotonic()
             self._clicked = self.acted if name in self.ACTIONS else -9.0
+            self._stays = name == "type" and not re.search(r"[\t\r\n]", str(a.get("text"))) \
+                or name == "key" and str(a.get("text")).lower() in ("ctrl+a", "ctrl+c", "ctrl+x", "ctrl+v", "ctrl+z", "home", "end",
+                                                                    "backspace", "delete")
             if not self._down:
                 self._come_back()
 

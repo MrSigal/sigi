@@ -115,12 +115,19 @@ def same(got, want, what=""):
 
 
 # ---------------------------------------------------------------- Windows helpers
+def kill(hwnd=None, pid=None):
+    if hwnd:
+        out = ctypes.c_uint32()
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(out))
+        pid = out.value
+    subprocess.run(["taskkill", "/f", "/t", "/pid", str(pid)], capture_output=True)
+
+
 def imports():
     global S, screen, ui, overlay, u
     from sigi import screen as S
     from sigi.overlay import overlay
     from sigi.ui import ui
-    if os.environ.get("NOWAKE"): S._wake = int
     screen, u = S.screen, ctypes.WinDLL("user32")
     P, I = ctypes.c_void_p, ctypes.c_int
     for name, res, args in (("GetForegroundWindow", P, []), ("LoadKeyboardLayoutW", P, [ctypes.c_wchar_p, I]),
@@ -250,7 +257,7 @@ def resolution(w, h):
     for at, v in ((72, 0x180000), (172, w), (176, h)):
         ctypes.c_uint32.from_buffer(mode, at).value = v
     code = u.ChangeDisplaySettingsW(mode, 0)
-    assert code == 0, f"resolution {w}x{h} refused ({code})"
+    assert code == 0, f"{w}x{h} refused ({code})"
     time.sleep(1)
 
 
@@ -300,7 +307,7 @@ def edge_tests():
     web = Web()
     exe = next(p for p in (Path(os.environ[v]) / "Microsoft/Edge/Application/msedge.exe"
                            for v in ("ProgramFiles(x86)", "ProgramFiles")) if p.exists())
-    subprocess.Popen([str(exe), f"--user-data-dir={TMP / 'edge'}", "--no-first-run", "--no-default-browser-check",
+    browser = subprocess.Popen([str(exe), f"--user-data-dir={TMP / 'edge'}", "--no-first-run", "--no-default-browser-check",
                       "--do-not-de-elevate", "--start-maximized", "--disable-features=msEdgeSyncPromo", f"http://127.0.0.1:{web.port}/"])
     h = wait_front({"Chrome_WidgetWin_1"}, 40)
     assert until(lambda: "/" in web.visits, True, 30), "the page was not loaded"
@@ -358,44 +365,6 @@ def edge_tests():
         except RuntimeError:
             pass
         same(value("secret"), "", "password after Tab")
-
-    @check("DEBUG")
-    def _():
-        web.js("clean()")
-        act("left_click", coordinate=at("own")); time.sleep(.3)
-        def d(auto):
-            c = auto.GetFocusedControl(); out = [c.ControlTypeName, c.ClassName, c.FrameworkId]
-            for n in dir(auto.PatternId):
-                if n.endswith("Pattern"):
-                    try:
-                        if c.GetPattern(getattr(auto.PatternId, n)): out.append(n)
-                    except Exception as e: out.append(n + "!" + type(e).__name__)
-            for n in ("AriaRole", "AriaProperties", "IsKeyboardFocusable", "HasKeyboardFocus", "LocalizedControlType"):
-                try: out.append((n, getattr(c, n)))
-                except Exception as e: out.append(n + "!")
-            try: out.append(("legacy", hex(c.GetLegacyIAccessiblePattern().State), c.GetLegacyIAccessiblePattern().Role))
-            except Exception as e: out.append(str(e))
-            return out
-        print("DEBUG", uia(d))
-        act("left_click", coordinate=at("words")); time.sleep(.3); print("DEBUG words", uia(d))
-        act("left_click", coordinate=at("check")); time.sleep(.3); print("DEBUG check", uia(d))
-        import statistics
-        def t(name, f, n=15):
-            v = []
-            for _ in range(n):
-                a = time.perf_counter(); f(); v.append((time.perf_counter() - a) * 1000)
-            print(f"DEBUG {name:20} median {statistics.median(v):6.1f} max {max(v):6.1f}")
-        pc = screen.pc
-        with pc.physical():
-            box = pc.monitor(); shot = screen._grab(); x, y = pc.cursor()
-            t("sleep 10", lambda: time.sleep(.01)); t("wait 20", lambda: S.wait(.02)); t("event 20", lambda: S.STOP.wait(.02)); t("event 80", lambda: S.STOP.wait(.08))
-            t("move", lambda: pc.move(x, y)); t("free", screen._free_hands); t("room", lambda: screen._make_room((x, y)))
-            t("overlay", lambda: overlay.cursor_to(x, y)); t("front", pc.front); t("rect", ui.rect); t("aside", S.step_aside)
-            t("capture", lambda: pc.capture(box)); t("capture small", lambda: pc.capture((0, 0, 480, 270))); t("Shot", lambda: S.Shot(shot.img, box))
-            t("changed", lambda: shot.changed(shot)); t("focus", screen._focus); t("picture", lambda: screen.picture(shot))
-            t("resize", lambda: shot.img.resize((1429, 804), 3, reducing_gap=2.0))
-            im = shot.img.resize((1429, 804), 3, reducing_gap=2.0); t("jpeg", lambda: screen._block(im))
-            t("key", lambda: pc.key(0xE8, False)); t("write20", lambda: pc.write("א" * 0 + "")) if False else None
 
     for hebrew in (False, True):
         lang = "Hebrew" if hebrew else "English"
@@ -568,7 +537,7 @@ def edge_tests():
         assert screen.view[2] == 1
         return dots("1280x720")
     resolution(1920, 1080)
-    return h
+    return h, browser.pid
 
 
 def notepad_tests(edge):
@@ -610,6 +579,8 @@ def notepad_tests(edge):
             act("key", text=k)
         same(until(text, MIXED * 2), MIXED * 2, "cut and paste twice")
 
+    first = note[0]
+
     @check("alt+tab and win+d")
     def _():
         bring(edge)
@@ -637,7 +608,30 @@ def notepad_tests(edge):
         act("type", text=str(path) + "\n")
         assert until(path.exists, True, 5), f"not saved, the name is {focused()!r}"
         same(path.read_text("utf-8-sig"), MIXED, "saved file")
-    subprocess.run(["taskkill", "/f", "/im", "notepad.exe"], capture_output=True)
+    @check("open_app, then typing into the new window")
+    def _():
+        from sigi import apps
+        before = note[0]
+        out = apps.open_app("notepad")
+        assert out.get("ok") is not False, out
+        look(opening=True)
+        act("type", text=HEBREW)
+        note[0] = until(u.GetForegroundWindow, lambda x: x != before, 1)
+        same(until(text, HEBREW), HEBREW, "the new Notepad")
+        kill(note[0])
+
+    @check("the box has the keyboard, the keys go to his window")
+    def _():
+        bring(first)
+        note[0] = first
+        act("key", text="ctrl+a")
+        ui.write()
+        got = until(u.GetForegroundWindow, ui.hwnd(), 4)
+        assert got == ui.hwnd(), "the box did not take the keyboard"
+        act("type", text=ENGLISH)
+        same(until(text, ENGLISH), ENGLISH, "Notepad")
+        ui.state("working")
+    kill(first)
 
 
 def explorer_tests():
@@ -654,13 +648,6 @@ def explorer_tests():
         look(False)
         act("left_click", coordinate=model(x, y))
         act("key", text="F2")
-        def chain(auto):
-            c, out = auto.GetFocusedControl(), []
-            for _ in range(6):
-                if not c: break
-                out.append((c.ControlTypeName, c.ClassName, c.AutomationId)); c = c.GetParentControl()
-            return out
-        time.sleep(.3); print("DEBUG", uia(chain))
         act("type", text="curl חדש 2\n")
         got = until(lambda: [p.name for p in folder.iterdir()], ["curl חדש 2.txt"], 4)
         assert got == ["curl חדש 2.txt"], got
@@ -688,9 +675,10 @@ def explorer_tests():
 
 
 def main():
-    code = 1
+    code, size = 1, (1024, 768)
     try:
         imports()
+        size = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
         began = time.monotonic()
         ui.ready.wait(60)
         time.sleep(1.5)
@@ -698,9 +686,10 @@ def main():
         resolution(1920, 1080)
         S._uia_pool()
         look(False)
-        edge = edge_tests()
+        edge, pid = edge_tests()
         notepad_tests(edge)
         explorer_tests()
+        kill(pid=pid)
         bad = [n for n, ok in results if not ok]
         for name, ms in sorted(times.items()):
             s = sorted(ms)
@@ -710,7 +699,10 @@ def main():
     except BaseException:
         traceback.print_exc()
     finally:
-        subprocess.run(["taskkill", "/f", "/im", "msedge.exe"], capture_output=True) if os.environ.get("CI") else None
+        try:
+            resolution(*size)
+        except Exception as e:
+            print("resolution:", e)
         shutil.rmtree(TMP, ignore_errors=True)
         sys.stdout.flush()
         os._exit(code)
