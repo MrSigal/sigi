@@ -10,14 +10,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from sigi import apps
+from sigi import apps, direct
 from sigi.core import CFG, HERE, OS, hebrew_only, log
 from sigi.ui import ui
 from sigi.voiceid import voice_id
-try:
-    from sigi import direct
-except ImportError:
-    direct = None
 
 RATE = 16000
 CHUNK = 1280                    # 80 ms, what the wake model expects
@@ -436,11 +432,11 @@ class Ears:
         """Seconds of silence that mean "I finished", judged by the words so far."""
         pause = float(CFG.get("pause_seconds", 0.9))
         t = self.strip_name(text or "")
-        if t and direct and direct.goes_on(t):
+        if t and direct.goes_on(t):
             return pause
         if t and self.is_stop(t):
             return min(pause, 0.3)                   # as soon as the words are known
-        if self.COMPLETE.fullmatch(t) or apps.instant(t) or direct and direct.mine(t) or (text and not t):    # (only the name: go back to listening, nothing is lost)
+        if self.COMPLETE.fullmatch(t) or apps.instant(t) or direct.mine(t) or (text and not t):    # (only the name: go back to listening, nothing is lost)
             return min(pause, 0.6)
         if not t or self.UNFINISHED.search(t):
             return max(1.8, 2 * pause)

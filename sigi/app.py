@@ -18,16 +18,12 @@ import time
 from collections import deque, namedtuple
 from concurrent.futures import Future
 
-from sigi import apps, core, system
+from sigi import apps, core, direct, system          # direct = dictation and pressing a named button, without Claude
 from sigi.core import BACKGROUND_START, CFG, HERE, OS, VERSION, clean_value, log, save_config
 from sigi.ears import Ears
 from sigi.overlay import HOLD, overlay
 from sigi.ui import ui
 from sigi.voiceid import voice_id
-try:
-    from sigi import direct                       # dictation and pressing a named button, without Claude
-except ImportError:
-    direct = None
 
 NAME = r"(?:(?:היי )?סיגי )?"
 BYE = re.compile(NAME + r"(?:זהו|זהו זה|זה הכו?ל|תודה|תודה רבה|לא תודה|זהו תודה|תודה זהו|עזוב|לא משנה|לא צריך|לך לישון)"
@@ -104,8 +100,7 @@ class Assistant:
             self.tasks.clear()
             self.stopped.set()                    # (also for a task that begins in this moment, see work)
             self.asked, self.extra, self.drops = 0.0, 0, self.drops + 1
-        if direct:
-            direct.stop()
+        direct.stop()
         if self.brain:
             self.brain.stop()
         overlay.clear()
@@ -178,8 +173,7 @@ class Assistant:
 
     def warm(self):
         """Open the connection while he is still talking."""
-        if direct:
-            direct.warm()
+        direct.warm()
         if self.brain and CFG.get("anthropic_api_key") and time.monotonic() - self._warm_at > 60:
             self._warm_at = time.monotonic()
             threading.Thread(target=self.brain.warm, daemon=True, name="warm").start()
@@ -256,7 +250,7 @@ class Assistant:
 
     @staticmethod
     def dictating():
-        return bool(direct and direct.mode.is_set())
+        return direct.mode.is_set()
 
     def brain_waits(self):
         return bool(self.brain and self.brain.paused.is_set())
@@ -278,7 +272,7 @@ class Assistant:
             done = said.job.done()
             if i == 0 and (done or time.monotonic() - said.at > SLOW + len(said.pcm) / 16000):
                 return said
-            if done and not said.job.exception() and Ears.is_stop(said.job.result()[0]):
+            if done and not self.dictating() and not said.job.exception() and Ears.is_stop(said.job.result()[0]):
                 return said
 
     def follow(self):
@@ -431,7 +425,7 @@ class Assistant:
         """False if it wasn't meant for Sigi. First what needs no Claude: exact typing and buttons, then everyday commands."""
         text = task.text
         try:
-            if direct and (self.dictating() or not (self.brain and self.brain.consent.pending) and direct.mine(text)):
+            if self.dictating() or not (self.brain and self.brain.consent.pending) and direct.mine(text):
                 from sigi.screen import STOP
                 with self.turn:
                     if self.stopped.is_set():
