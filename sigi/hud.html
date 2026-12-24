@@ -293,7 +293,7 @@ void main(){
     /* the middle is clear; only around the words there is mist, so they can be read over anything */
     float words=smoothstep(text.x-46.,text.x-4.,p.x)*(1.-smoothstep(text.y+4.,text.y+46.,p.x));
     vec3 mist=at(far,p-n*bend*.5);float l=dot(mist,vec3(.3,.59,.11));
-    c=mix(vec3(1.),mist*.94+.06,pic);A=mix(.1+.14*words,.16+.68*words,pic);
+    c=mix(vec3(1.),mist*.94+.06,pic);A=mix(.22,.16+.68*words,pic);
     /* the rim bends the light, each colour a little differently */
     vec3 e=vec3(at(near,p-n*bend*.92).r,at(near,p-n*bend).g,at(near,p-n*bend*1.08).b)*.96+.04;
     float R=smoothstep(.05,.6,t)*pic;c=mix(c,e,R);A=mix(A,1.,R);

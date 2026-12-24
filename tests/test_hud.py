@@ -165,6 +165,36 @@ def test_glass_pictures(make):
     g.evaluate("hud.behind('broken',false)")
     g.evaluate("hud.behind(null,true)")
     assert g.evaluate("document.body.classList.contains('plain')")
+    g.evaluate("hud.clear(true);hud.behind(null,true)")
+    assert not g.evaluate("document.body.classList.contains('plain')||document.body.classList.contains('css')")
+
+
+def bubble(g, back, picture=True, dark=False):
+    """The middle of the bubble over a see-through window with this colour behind it, without words."""
+    g.evaluate("c=>{hud.clear(true);document.documentElement.style.background=c}", back)
+    buf = io.BytesIO()
+    Image.new("RGB", (720, 260), back).save(buf, "JPEG")
+    g.evaluate("([d,k])=>hud.behind(d,k)", [base64.b64encode(buf.getvalue()).decode() if picture else None, dark])
+    g.evaluate("hud.setState('working');hud.action('פותח')")
+    g.wait_for_timeout(900)
+    return Image.open(io.BytesIO(g.screenshot())).convert("RGB")
+
+
+@pytest.mark.parametrize("how", ["lens", "no picture", "lost", "no webgl"])
+def test_the_bubble_is_never_black_and_lets_through(make, how):
+    g = make(start=False)
+    if how == "no webgl":
+        g.add_init_script("const o=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(t,...a){return t=='webgl'?null:o.call(this,t,...a)}")
+        g.reload()
+    g.evaluate("start()")
+    if how == "lost":
+        g.evaluate("document.querySelector('#lens').getContext('webgl').getExtension('WEBGL_lose_context').loseContext()")
+        g.wait_for_timeout(100)
+    black = bubble(g, "#000000", how != "no picture", True)
+    assert black.getpixel((5, 60)) == (0, 0, 0)                              # around it nothing is painted
+    assert 40 < black.getpixel((200, 44))[0] < 140                           # light glass, also over black
+    red = bubble(g, "#c02020", how != "no picture", True).getpixel((200, 44))
+    assert red[0] > red[1] + 60                                              # what is behind is still what it is
 
 
 def test_settings_save_at_once(make):
