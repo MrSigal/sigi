@@ -102,6 +102,11 @@ jobs:
           Get-Content selftest.txt -Encoding utf8
           if ($p.ExitCode -ne 0) { throw "self-test failed (exit $($p.ExitCode))" }
 
+      # Notepad, Edge, Explorer, Settings: types and clicks for real, with the box on the screen, and reads back what arrived.
+      - name: Type and click for real
+        timeout-minutes: 7
+        run: python tests/windows/acceptance.py
+
       # The real app walks through its states by itself (sigi/demo.py); each is photographed over a colourful desktop.
       - name: Photograph the app
         shell: pwsh

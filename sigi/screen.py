@@ -50,6 +50,11 @@ class MONITORINFO(ctypes.Structure):
     _fields_ = [("size", U32), ("all", I32 * 4), ("work", I32 * 4), ("flags", U32)]
 
 
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("size", U32), ("flags", U32), ("active", PTR), ("focus", PTR), ("capture", PTR), ("menu", PTR), ("moving", PTR),
+                ("caret", PTR), ("where", I32 * 4)]
+
+
 class MOUSEINPUT(ctypes.Structure):
     _fields_ = [("dx", I32), ("dy", I32), ("data", U32), ("flags", U32), ("time", U32), ("extra", ctypes.c_size_t)]
 
@@ -91,6 +96,7 @@ class Windows:
                     "SendInput": (U32, [U32, PTR, I]), "MapVirtualKeyW": (U32, [U32, U32]),
                     "GetAsyncKeyState": (ctypes.c_short, [I]), "SetCursorPos": (B, [I, I]), "GetCursorPos": (B, [PTR]),
                     "GetSystemMetrics": (I, [I]), "GetForegroundWindow": (PTR, []), "IsWindow": (B, [PTR]),
+                    "GetGUIThreadInfo": (B, [U32, PTR]),
                     "GetWindowTextW": (I, [PTR, S, I]), "GetClassNameW": (I, [PTR, S, I]),
                     "WindowFromPoint": (PTR, [POINT]), "GetAncestor": (PTR, [PTR, U32]),
                     "MonitorFromWindow": (PTR, [PTR, U32]), "MonitorFromPoint": (PTR, [POINT, U32]),
@@ -137,6 +143,11 @@ class Windows:
         if h:
             self.user.GetWindowTextW(h, title, 300)
         return h, title.value, self._kind(h)
+
+    def listening(self):
+        """Does something in the window in front have the keyboard? Not yet, while it is still opening or coming back."""
+        i = GUITHREADINFO(ctypes.sizeof(GUITHREADINFO))
+        return bool(self.user.GetGUIThreadInfo(0, ctypes.byref(i)) and i.focus)
 
     def kind_at(self, x, y):
         """Class of the window under that point."""
@@ -579,7 +590,8 @@ class Screen:
         self.acted = 0.0                    # when the last mouse or keyboard action ended
         self._clicked = -9.0                # when the last click ended
         self._stays = False                 # the last action can't have moved the focus or opened anything
-        self._woke, self._mute = None, None # the question sent ahead to the browser; a window that never answers
+        self._woke = None                   # the question sent ahead to the browser
+        self._mute = self._deaf = 0         # windows that never say what is in them, or that they have the keyboard
         self._down = {}                     # what we hold down right now: ("key", vk) / ("button", name)
         self._aside = False                 # the box is hidden because a click goes under it
         self._mine = None                   # (his clipboard, our clipboard number, when it was put there)
@@ -795,6 +807,12 @@ class Screen:
         if not self._stays:
             wait(0.08 - (time.monotonic() - self.acted))    # the click before this must have moved the focus
         step_aside()
+        end = time.monotonic() + 0.3
+        while not self.pc.listening() and self.pc.front()[0] != self._deaf:      # keys sent now would be lost
+            if time.monotonic() > end:
+                self._deaf = self.pc.front()[0]             # a game never tells: don't wait for it again
+                break
+            wait(0.01)
         self._no_terminal()
         if typing:
             self._no_password()

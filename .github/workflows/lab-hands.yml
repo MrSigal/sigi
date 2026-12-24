@@ -30,3 +30,7 @@ jobs:
       - if: always()
         shell: pwsh
         run: Get-Content $env:APPDATA\Sigi\sigi.log -Tail 40 -ErrorAction SilentlyContinue
+      - if: always()
+        run: |
+          pip install -q pytest
+          python -m pytest -q tests/test_screen.py 2>&1 | Select-Object -Last 15
