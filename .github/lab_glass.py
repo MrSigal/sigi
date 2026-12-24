@@ -38,7 +38,7 @@ def main():
     end = time.time() + 40
     while ui.clear is None and time.time() < end: time.sleep(.1)
     print("PROOF clear", ui.clear, "unseen", ui.unseen, "tries", ui._tries, f"{time.time() - end + 40:.1f}s")
-    def round_(tag, kinds, vis=True):
+    def round_(tag, kinds):
         for k in kinds:
             desk(k); ui._area = ui._screen_in_use(); clean = grab(); t = time.time(); words(); live = grab()
             n = [0]; real = ui._see_through

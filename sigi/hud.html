@@ -25,7 +25,8 @@ button{cursor:pointer}
 /* over something dark only the words change, never the glass */
 .dark:not(.plain) .glass{--g:#fff;--gsoft:rgba(255,255,255,.88);--halo:0 1px 2px rgba(4,12,22,.75),0 0 7px rgba(4,12,22,.5),0 0 18px rgba(4,12,22,.45)}
 /* the window itself is see-through, the picture is only for the bent light at the rim */
-.clear{background:none}.clear #behind{display:none}
+.clear{background:none}.clear #behind,.css #lens{display:none}      /* (a lens that lost the graphics card is an opaque white sheet) */
+.proof{background:#7f8a94}.proof>*{visibility:hidden}
 /* without WebGL the same bubble is made by CSS */
 .css .glass{border-radius:32px;background:linear-gradient(rgba(255,255,255,.34),rgba(255,255,255,.14) 45%,rgba(255,255,255,.22));backdrop-filter:blur(5px) saturate(1.3);
   box-shadow:inset 0 1.5px 1px rgba(255,255,255,.95),inset 0 0 0 1px rgba(255,255,255,.5),inset 0 0 14px rgba(255,255,255,.35),0 0 0 1px rgba(12,30,50,.12),0 7px 20px rgba(12,30,50,.18)}
@@ -346,9 +347,21 @@ if (!lens) { B.add('css'); $('#lens').remove(); }
 
 /* ---------- movement: every size follows its target softly; the loop sleeps when nothing moves ---------- */
 const glass = $('#glass');
-const now = {w: SMALL, h: 64, from: 600, to: 642, show: 0, busy: 0}, goal = {...now}, speed = {w: 0, h: 0, from: 0, to: 0, show: 0, busy: 0};
-const stiff = {w: 19, h: 21, from: 14, to: 14, show: 24, busy: 9};
+const now = {w: SMALL, h: 64, show: 0, busy: 0}, goal = {...now}, speed = {w: 0, h: 0, show: 0, busy: 0};
+const stiff = {w: 19, h: 21, show: 24, busy: 9};
 let head = 0, last = 0, frame = 0, loud = 0, heard = 0, beat = 0;
+/* the mist lies only where there are words, and follows them */
+const mist = {from: 600, to: 642, a: 600, b: 642, at: 0}, range = document.createRange();
+function misty(dt){
+  if (last - mist.at > 90 || last < mist.at) {
+    mist.at = last; const inner = $('#inner'), x = 670 - inner.getBoundingClientRect().right, walk = document.createTreeWalker(inner, NodeFilter.SHOW_TEXT);
+    let a = 1e4, b = 0; if (B.contains('typing')) { a = 0; b = 1e4; }
+    while (walk.nextNode()) { range.selectNodeContents(walk.currentNode); const r = range.getBoundingClientRect(); if (r.width > 1) { a = Math.min(a, r.left + x); b = Math.max(b, r.right + x); } }
+    if (b) { mist.a = Math.max(122, a); mist.b = Math.min(642, b); }
+  }
+  const e = calm.matches || now.show < .05 ? 1 : 1 - Math.exp(-dt * 9), left = Math.abs(mist.a - mist.from) + Math.abs(mist.b - mist.to);
+  mist.from += (mist.a - mist.from) * e; mist.to += (mist.b - mist.to) * e; return left > .5;
+}
 const wake = () => { if (!frame) { last = performance.now(); frame = requestAnimationFrame(step); } };
 function step(t){
   frame = 0; const dt = Math.min(.034, (t - last) / 1000 || .016); last = t; let moving = false;
@@ -356,14 +369,14 @@ function step(t){
     if (calm.matches) { now[k] = goal[k]; speed[k] = 0; continue; }
     const f = stiff[k], x = now[k] - goal[k], e = Math.exp(-f * dt), v = (speed[k] + f * x) * dt;       // critically damped: no bounce
     now[k] = goal[k] + (x + v) * e; speed[k] = (speed[k] - f * v) * e;
-    if (Math.abs(now[k] - goal[k]) < (k in {show: 1, busy: 1} ? .004 : .15) && Math.abs(speed[k]) < .5) { now[k] = goal[k]; speed[k] = 0; } else moving = true;
+    if (Math.abs(now[k] - goal[k]) < (k === 'w' || k === 'h' ? .15 : .004) && Math.abs(speed[k]) < .5) { now[k] = goal[k]; speed[k] = 0; } else moving = true;
   }
   const w = now.w, left = (WIDE - w) / 2;
   glass.style.width = w + 'px'; glass.style.height = now.h + 'px'; glass.style.left = left + 'px'; glass.style.opacity = now.show;
   glass.style.borderRadius = '32px';
   $('#inner').style.opacity = Math.max(0, (w / FULL - .6) / .4);
   if (calm.matches) head = .06; else if (now.busy > 0 && now.show > 0) { head = (head + dt / 3.2) % 1; moving = true; }
-  if (lens) lens.draw({x: left, y: TOP, w, h: now.h, from: now.from, to: now.to, show: now.show, busy: now.busy * (calm.matches ? .7 : 1), head});
+  if (lens) { if (misty(dt)) moving = true; lens.draw({x: left, y: TOP, w, h: now.h, from: mist.from, to: mist.to, show: now.show, busy: now.busy * (calm.matches ? .7 : 1), head}); }
   if (B.contains('listening') && meter.isConnected) {
     beat += dt; heard += (loud - heard) * (loud > heard ? .38 : .1); loud *= .9;
     [...meter.children].forEach((b, i) => b.style.transform = `scaleY(${Math.min(1, .16 + heard * [.5, .84, .62][i] * (.86 + .14 * Math.sin(beat * 9 + i * 1.9))).toFixed(3)})`);
@@ -380,18 +393,9 @@ function rest(){ if (goal.show && !B.contains('sheet-open')) setShape(B.contains
 
 /* ---------- opening, closing, height ---------- */
 let open = false, closing = 0, hold = 0, opening = 0;
-function textSpan(){
-  const range = document.createRange(), box = $('#inner').getBoundingClientRect(), all = [];
-  for (const e of [words, $('#sub')]) if (e.firstChild) { range.selectNodeContents(e); const r = range.getBoundingClientRect(); if (r.width) all.push(r); }
-  if (!all.length) return null;
-  const x = 670 - box.right;                                    // while the box still opens
-  return [Math.max(122, Math.min(...all.map(r => r.left)) + x), Math.min(642, Math.max(...all.map(r => r.right)) + x)];
-}
 function fit(){
   const typing = B.contains('typing');
   goal.h = 34 + (typing ? $('#cmd').offsetHeight : Math.min(120, words.offsetHeight) + $('#sub').offsetHeight);
-  /* where the words are, for the mist under them (the inner box is always at the same place) */
-  const at = typing ? [122, 642] : textSpan(); if (at) { [goal.from, goal.to] = at; if (!open) [now.from, now.to] = at; }
   if (open && !B.contains('sheet-open')) { const was = +shape.split(':')[1]; if (need() > was || !shape.startsWith(typing ? 'type' : 'strip')) setShape(typing ? 'type' : 'strip', Math.max(need(), shape.startsWith('sheet') ? 0 : was)); }
   wake();
 }
@@ -460,7 +464,7 @@ const busy = () => state === 'thinking' || state === 'working';
 const time = text => Math.min(14000, 2600 + String(text).length * 62);
 window.hud = {
   /* the window is see-through (proven): nothing of the page may cover what is behind it */
-  clear(on){ B.toggle('clear', !!on); },
+  clear(on, proof){ B.toggle('clear', !!on); B.toggle('proof', !!proof); if (on) { B.remove('plain'); B.toggle('css', !lens || lens.lost); } },
   /* data: a jpeg of the 720x260 part of the screen at any resolution, or null when there is no true picture; dark: what is behind the words */
   async behind(data, dark){
     const me = ++looks, plain = !data && !B.contains('clear');

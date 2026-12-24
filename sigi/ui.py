@@ -452,11 +452,11 @@ class UI:
 
     @staticmethod
     def _spot_for_proof(img, later):
-        """(x, y) of ten resting pixels that are neither black nor as light as the empty page: only there a wrong window shows. Pure."""
+        """(x, y) of ten resting pixels that are neither black nor like the grey page used for the proof (134): only there a wrong window shows. Pure."""
         a, b = (i.convert("L").reduce(10).load() for i in (img, later))
         for y in range(img.height // 10):
             for x in range(img.width // 10):
-                if 28 < a[x, y] < 190 and abs(a[x, y] - b[x, y]) < 2:
+                if a[x, y] > 28 and abs(a[x, y] - 134) > 30 and abs(a[x, y] - b[x, y]) < 2:
                     return x * 10, y * 10
         return None
 
@@ -471,7 +471,7 @@ class UI:
         time.sleep(0.2)
         spot = self._spot_for_proof(first, self._grab(l, t, r - l, b - t))
         if not spot:
-            return                                                  # all black, white or moving now: another time
+            return                                                  # all black or moving now: another time
         self._tries += 1
         x, y, own, c = l + spot[0], t + spot[1], self._own(h), round(20 * k)
 
@@ -484,18 +484,21 @@ class UI:
         hides = self.unseen
         before = look()
         try:
-            self.js("clear", False)
+            self.js("clear", False, True)
             self._sent(1)
             u.SetWindowRgn(h, self._gdi().CreateRectRgn(*(round(v * own / k) for v in (c, c, c + 10, c + 10))), True)
             u.SetWindowPos(h, None, x - c, y - c, round(WIDE * k), round(100 * k), SWP_NOZORDER | SWP_NOACTIVATE)
             hidden = hides and same(before, look(0.2))
             if hides:
                 u.SetWindowDisplayAffinity(h, 0)
-            seen = not same(before, look(0.12))                     # the plain page must show, or this proves nothing
+            seen = not same(before, look(0.12))                     # the grey page must show, or this proves nothing
             self._open_up()
             self.js("clear", True)
             self._sent(1)
             through = same(before, look(0.25))
+        except Exception:
+            self.js("clear", False)
+            raise
         finally:
             self._park()
             u.SetWindowRgn(h, None, True)
@@ -609,7 +612,7 @@ class UI:
                 with self._lock, self._physical():
                     if self.shape_now == "off":
                         self._prove()
-                return 0.5 if self.clear is not None else 5
+                return 0.5 if self.clear is not None else 15
             return 0.5
         if self.shape_now == "strip" and self._track() == self.hwnd():
             with self._lock:
