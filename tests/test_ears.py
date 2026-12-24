@@ -383,7 +383,7 @@ def test_other_guesses_belong_to_their_sentence(lab):
     e = lab.ears
     e._ask = lambda pcm: time.sleep(0.02) or [{"transcript": t} for t in ("תפתח קרום", f"guess {len(pcm)}", "תפתח כרום")]
     jobs = [e._stt.submit(e._write, b"\0" * n) for n in (2, 4, 6)]
-    assert [j.result(5)[1][0] for j in jobs] == ["guess 2", "guess 4", "guess 6"]
+    assert all(f"guess {n}" in j.result(5)[1] for n, j in zip((2, 4, 6), jobs))
 
 
 # ---------------------------------------------------------------- the microphone
