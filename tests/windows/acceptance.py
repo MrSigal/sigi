@@ -346,12 +346,6 @@ def edge_tests():
         calibrate()
         web.js("clean()")
         act("left_click", coordinate=at("secret"))
-        t0 = time.monotonic()
-        def desc(auto):
-            c = auto.GetFocusedControl()
-            return c and (c.ControlTypeName, c.ClassName, c.FrameworkId, c.IsPassword, c.Name[:20], S._ask_focus())
-        for _ in range(12):
-            print("DEBUG", round(time.monotonic() - t0, 2), uia(desc)); time.sleep(.1)
         try:
             act("type", text="abc")
         except RuntimeError as e:
@@ -364,6 +358,44 @@ def edge_tests():
         except RuntimeError:
             pass
         same(value("secret"), "", "password after Tab")
+
+    @check("DEBUG")
+    def _():
+        web.js("clean()")
+        act("left_click", coordinate=at("own")); time.sleep(.3)
+        def d(auto):
+            c = auto.GetFocusedControl(); out = [c.ControlTypeName, c.ClassName, c.FrameworkId]
+            for n in dir(auto.PatternId):
+                if n.endswith("Pattern"):
+                    try:
+                        if c.GetPattern(getattr(auto.PatternId, n)): out.append(n)
+                    except Exception as e: out.append(n + "!" + type(e).__name__)
+            for n in ("AriaRole", "AriaProperties", "IsKeyboardFocusable", "HasKeyboardFocus", "LocalizedControlType"):
+                try: out.append((n, getattr(c, n)))
+                except Exception as e: out.append(n + "!")
+            try: out.append(("legacy", hex(c.GetLegacyIAccessiblePattern().State), c.GetLegacyIAccessiblePattern().Role))
+            except Exception as e: out.append(str(e))
+            return out
+        print("DEBUG", uia(d))
+        act("left_click", coordinate=at("words")); time.sleep(.3); print("DEBUG words", uia(d))
+        act("left_click", coordinate=at("check")); time.sleep(.3); print("DEBUG check", uia(d))
+        import statistics
+        def t(name, f, n=15):
+            v = []
+            for _ in range(n):
+                a = time.perf_counter(); f(); v.append((time.perf_counter() - a) * 1000)
+            print(f"DEBUG {name:20} median {statistics.median(v):6.1f} max {max(v):6.1f}")
+        pc = screen.pc
+        with pc.physical():
+            box = pc.monitor(); shot = screen._grab(); x, y = pc.cursor()
+            t("sleep 10", lambda: time.sleep(.01)); t("wait 20", lambda: S.wait(.02)); t("event 20", lambda: S.STOP.wait(.02)); t("event 80", lambda: S.STOP.wait(.08))
+            t("move", lambda: pc.move(x, y)); t("free", screen._free_hands); t("room", lambda: screen._make_room((x, y)))
+            t("overlay", lambda: overlay.cursor_to(x, y)); t("front", pc.front); t("rect", ui.rect); t("aside", S.step_aside)
+            t("capture", lambda: pc.capture(box)); t("capture small", lambda: pc.capture((0, 0, 480, 270))); t("Shot", lambda: S.Shot(shot.img, box))
+            t("changed", lambda: shot.changed(shot)); t("focus", screen._focus); t("picture", lambda: screen.picture(shot))
+            t("resize", lambda: shot.img.resize((1429, 804), 3, reducing_gap=2.0))
+            im = shot.img.resize((1429, 804), 3, reducing_gap=2.0); t("jpeg", lambda: screen._block(im))
+            t("key", lambda: pc.key(0xE8, False)); t("write20", lambda: pc.write("א" * 0 + "")) if False else None
 
     for hebrew in (False, True):
         lang = "Hebrew" if hebrew else "English"
@@ -622,6 +654,13 @@ def explorer_tests():
         look(False)
         act("left_click", coordinate=model(x, y))
         act("key", text="F2")
+        def chain(auto):
+            c, out = auto.GetFocusedControl(), []
+            for _ in range(6):
+                if not c: break
+                out.append((c.ControlTypeName, c.ClassName, c.AutomationId)); c = c.GetParentControl()
+            return out
+        time.sleep(.3); print("DEBUG", uia(chain))
         act("type", text="curl חדש 2\n")
         got = until(lambda: [p.name for p in folder.iterdir()], ["curl חדש 2.txt"], 4)
         assert got == ["curl חדש 2.txt"], got

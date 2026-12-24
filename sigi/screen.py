@@ -420,7 +420,7 @@ def _ask_focus():
             return "field"
     except Exception:
         pass
-    return "asleep" if kind in ("PaneControl", "WindowControl") and (c.ClassName or "").startswith("Chrome_") else ""
+    return "asleep" if kind == "PaneControl" and c.FrameworkId == "Chrome" else ""
 
 
 def _wake():
