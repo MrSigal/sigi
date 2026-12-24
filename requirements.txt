@@ -6,9 +6,6 @@ onnxruntime
 sounddevice
 numpy
 SpeechRecognition
-edge-tts
-aiohttp
-pygame
 psutil
 uiautomation
 comtypes

@@ -46,6 +46,14 @@ def test_the_reading_that_makes_sense_wins_and_the_rest_are_kept():
     assert text == "תלחץ על שמור" and "תלחץ על שמו" in others and len(others) <= 3
 
 
+def test_english_is_taken_from_google():
+    assert writer(said("תקליד hello world"), ("תקליד הלאו וורד", 0.7), ("תקליד הלא וורד", 0.6)).transcribe(PCM)[0] == "תקליד hello world"
+
+
+def test_guesses_differ_by_more_than_commas():
+    assert writer(said("כן תמשיך"), ("כן, תמשיך.", 0.9), ("כן, תמשיך?", 0.8)).transcribe(PCM)[1] == ()
+
+
 def test_each_listener_works_alone():
     def offline(pcm):
         raise OSError
@@ -80,8 +88,10 @@ def test_names_and_numbers_are_words_too(text):
 
 
 @pytest.mark.parametrize("heard,meant", [("תקליט שלום.", "תקליד שלום"), ("ותקליט שלום", "ותקליד שלום"), ("תקליט את המסך", "תקליט את המסך"),
-                                         ("תפתח תקליט", "תפתח תקליט"), ("תקליט", "תקליד")])
-def test_type_not_record(heard, meant):
+                                         ("תפתח תקליט", "תפתח תקליט"), ("תקליט", "תקליד"),
+                                         ("תפתח את הוצאפ", "תפתח את וואטסאפ"), ("תפתח את ווטסאפ", "תפתח את וואטסאפ"), ("ההוצאה שלי", "ההוצאה שלי"),
+                                         ("תפתח קרום", "תפתח כרום"), ("תקליד, שלום, מה נשמע?", "תקליד שלום, מה נשמע?")])
+def test_sounds_the_same(heard, meant):
     assert S.tidy(heard) == meant
 
 

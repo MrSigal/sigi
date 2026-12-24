@@ -283,13 +283,26 @@ def choose(google, local):
                 marks[t] = marks.get(t, 0) + weight * (0.25 / n if n else 1)
     everything = list(marks.items())
     best = {t: sum(w * _alike(t, u) for u, w in everything) + 0.1 * _computer_words(t) + 0.02 * m for t, m in everything}
+    for t in google:                                        # the model can't spell English; when Google does, it heard it
+        if t in best and re.search(r"[A-Za-z]{3}", t):
+            best[t] += 0.7
     return sorted(best, key=best.get, reverse=True)
 
 
+# one sound, two spellings: the one that makes sense in an order
+_FIXES = [(re.compile(rx), to) for rx, to in (
+    (r"^((?:ו|עכשיו |אז |ואז )?תקלי)ט(?=[ ,]|$)(?!,? (?:לי |את |ה)*(?:מסך|וידאו|סרטון|אותי|קול|שיר))", r"\1ד"),
+    (r"(?<!\S)([בלוש]?)(?:ה?ו?ו?[או]?וצאפ|ו?ואצאפ|ו?ווטסאפ|ואטסאפ)(?![א-ת])", r"\1וואטסאפ"),
+    (r"((?:פתח|סגור|אל|ל)(?: לי)?(?: את)? )קרום(?![א-ת])", r"\1כרום"),
+    (r"^((?:ו|עכשיו |אז |ואז )?(?:תקליד|תכתוב|תרשום|תחפש)),(?= )", r"\1"))]
+
+
 def tidy(text):
-    """The reading as an order: without the model's full stop, and "תקליט" at its start is "תקליד" (they sound the same)."""
-    text = re.sub(r"\s*\.$", "", " ".join((text or "").split()))
-    return re.sub(r"^((?:ו|עכשיו |אז |ואז )?תקלי)ט(?=[ ,]|$)(?!,? (?:לי |את |ה)*(?:מסך|וידאו|סרטון|אותי|קול|שיר))", r"\1ד", text)
+    """The reading as an order: without the model's full stop and the comma after "תקליד"."""
+    text = re.sub(r"[\s.,]+$", "", " ".join((text or "").split()))
+    for rx, to in _FIXES:
+        text = rx.sub(to, text)
+    return text
 
 
 def readable(text):
@@ -381,5 +394,9 @@ class Writer:
             google, silent = [], False
         if not google and local and local[0][1] < (self.UNSURE + 0.15 if silent else self.UNSURE):
             local = []
-        texts = [t for t in dict.fromkeys(map(tidy, choose(google, [t for t, _ in local]))) if readable(t)]
+        texts = {}
+        for t in map(tidy, choose(google, [t for t, _ in local])):
+            if readable(t):
+                texts.setdefault(_bare(t), t)
+        texts = list(texts.values())
         return (texts[0], tuple(texts[1:4])) if texts else (None, ())

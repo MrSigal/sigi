@@ -40,6 +40,7 @@ def _settings():
 
 def _listening():
     _close_sheet()
+    ui.js("conversation", True)
     ui.state("listening")
     for n in range(1, len(WORDS) + 1):
         ui.hearing(" ".join(WORDS[:n]))
@@ -49,13 +50,15 @@ def _listening():
 
 
 def _working():
-    ui.say("user", " ".join(WORDS))
+    ui.hearing(" ".join(WORDS), final=True)
     ui.state("working")
     ui.action("מחפש את הכפתור")
+    ui.js("waiting", 2)
 
 
-def _speaking():
-    ui.state("speaking")
+def _answer():
+    ui.js("waiting", 0)
+    ui.state("listening")
     ui.say("sigi", "הנה, הכפתור הכחול מימין. ללחוץ עליו?")
 
 
@@ -74,11 +77,12 @@ def _marks():
 def _rest():
     overlay.clear()
     overlay.cursor_hide()
+    ui.js("conversation", False)
     ui.state("idle")
 
 
 STATES = (("welcome", _welcome), ("settings", _settings), ("listening", _listening), ("working", _working),
-          ("speaking", _speaking), ("marks", _marks), ("rest", _rest))
+          ("answer", _answer), ("marks", _marks), ("rest", _rest))
 
 
 def run(hold=HOLD):

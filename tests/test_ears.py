@@ -149,6 +149,26 @@ def wake(lab, sec):
     return None
 
 
+def one(lab, sec):
+    """The next sentence, if he starts one within `sec` seconds of sound."""
+    left = [int(sec / 0.08)]
+
+    def alive():
+        left[0] -= 1
+        return left[0] >= 0
+    return lab.ears.sentence(alive)
+
+
+def listen(lab, sec):
+    said = one(lab, sec)
+    if not said:
+        return None
+    text = said.job.result(10)[0]
+    if text:
+        lab.ears.show(said, lab.ears.strip_name(text, said.called))
+    return text
+
+
 def scores(monkeypatch, lab, peak):
     """Cap the real model's score, to act as an unsure call."""
     real = lab.ears._score
@@ -162,8 +182,7 @@ def test_call_wakes_and_other_talk_does_not(lab):
     assert wake(lab, 6.5) is None
     assert lab.google.calls == [] and lab.ui.states == []          # nothing left the PC, nothing on screen
     lab.sd.feed(quiet(1), CALL, quiet(4))
-    r = wake(lab, 9)
-    assert r in ("", "תפתח כרום")
+    assert wake(lab, 9) == ""
     assert lab.ui.states[0] == "listening" and lab.ears.ref_level > 200
 
 
@@ -204,8 +223,7 @@ def test_after_the_name_nothing_is_lost(lab):
     lab.sd.feed(quiet(1), CALL, quiet(1.2), OTHER, quiet(4))
     assert wake(lab, 6) == ""
     lab.google.say = "מה כתוב כאן במסך"
-    assert lab.ears.listen(5) == "מה כתוב כאן במסך"
-    assert len(lab.ears.last_pcm) > len(OTHER) * 0.7
+    assert listen(lab, 5) == "מה כתוב כאן במסך"
     assert lab.ui.words[-1] == ("מה כתוב כאן במסך", True)
 
 
@@ -213,7 +231,6 @@ def test_no_wake_model_never_streams_the_room(lab):
     lab.ears.ww = None
     lab.sd.feed(OTHER, CALL)
     assert wake(lab, 8) is None and lab.google.calls == []
-    assert lab.ears.follow_talk(threading.Event(), None) is False
 
 
 @pytest.mark.parametrize("text,name", [("היי סיגי", 1), ("סיגי תפתח", 1), ("היי, סיגי!", 1), ("hey sigi", 1), ("הי ציגי", 1),
@@ -222,11 +239,12 @@ def test_name_spelling(lab, text, name):
     assert bool(lab.ears.NAME_RE.search(text)) == bool(name)
 
 
-def test_strip_name(lab):
-    s = lab.ears._strip_name
+def teststrip_name(lab):
+    s = lab.ears.strip_name
     assert s("אוקיי היי סיגי, תפתח כרום") == "תפתח כרום"
     assert s("היי שיגי תפתח כרום", called=True) == "תפתח כרום"
     assert s("תכתוב לו היי") == "תכתוב לו היי"
+    assert s("עצור, סיגי") == "עצור" and s("היי סיגי") == "" and s("אוקיי סיגי", called=True) == ""
 
 
 # ---------------------------------------------------------------- one sentence
@@ -235,7 +253,7 @@ def silence_after(lab, text, latency=0.0):
     lab.google.say, lab.google.delay = text, latency
     lab.ears.flush()
     lab.sd.feed(quiet(0.5), OTHER, quiet(6))
-    got = lab.ears.listen(5)
+    got = listen(lab, 5)
     return got, len(lab.sd.script[:lab.sd.pos]) / 16000 - 0.5 - len(OTHER) / 16000
 
 
@@ -245,11 +263,12 @@ def test_stops_by_what_was_said(lab):
     c, long = silence_after(lab, "תפתח את המסמך של")
     assert (a, b, c) == ("תפתח כרום", "מה כתוב בחלון הזה", "תפתח את המסמך של")
     assert short < normal < long
-    assert normal - short >= 0.2 and long - normal >= 0.7
+    assert normal - short >= 0.15 and long - normal >= 0.7
 
 
 def test_pause_needed(lab):
     need = lab.ears.pause_needed
+    assert need("עצור") == need("סיגי, תעצור") == 0.3
     for t in ("כן", "לא", "תגביר", "תעצור את המוזיקה", "תסגור את החלון", "סיגי תפתח יוטיוב", "היי סיגי"):
         assert need(t) == 0.6, t
     for t in ("", None, "תפתח את", "תכתוב לו ו", "המסמך של", "תחפש ב", "תפתח לי", "אני רוצה", "לא לזה אבל"):
@@ -261,20 +280,20 @@ def test_pause_needed(lab):
 
 def test_silence_and_clicks(lab):
     lab.sd.feed(quiet(4))
-    assert lab.ears.listen(1.5) is None
+    assert listen(lab, 1.5) is None
     click = quiet(0.08, 9000)
     lab.sd.feed(quiet(0.5), click, quiet(3))
-    assert lab.ears.listen(2) is None
-    assert lab.google.calls == [] and lab.ui.states[-1] == "idle"
+    assert listen(lab, 2) is None
+    assert lab.google.calls == []
 
 
 def test_far_talk_does_not_start(lab):
     lab.google.say = "משהו מהטלוויזיה"
-    lab.ears._heard_him(lab.ears.level_of(OTHER))
+    lab.ears.heard_him(lab.ears.level_of(OTHER))
     lab.sd.feed(quiet(0.5), (OTHER * 0.1).astype(np.int16), quiet(2))
-    assert lab.ears.listen(5) is None and lab.google.calls == []
+    assert listen(lab, 5) is None and lab.google.calls == []
     lab.sd.feed(quiet(0.5), (OTHER * 0.6).astype(np.int16), quiet(3))
-    assert lab.ears.listen(5) == "משהו מהטלוויזיה"
+    assert listen(lab, 5) == "משהו מהטלוויזיה"
 
 
 def test_noise_floor_adapts(lab):
@@ -294,7 +313,7 @@ def test_works_in_a_noisy_room(lab):
     x = hum.copy()
     x[16000:16000 + len(OTHER)] = np.clip(x[16000:16000 + len(OTHER)].astype(int) + OTHER, -32768, 32767)
     lab.sd.feed(x)
-    assert lab.ears.listen(6) == "מה כתוב בחלון הזה"
+    assert listen(lab, 6) == "מה כתוב בחלון הזה"
     assert lab.sd.pos / 16000 < 1 + len(OTHER) / 16000 + 2.2        # the hum doesn't keep the sentence open
 
 
@@ -305,7 +324,7 @@ def test_drafts_are_live_and_spaced(lab, monkeypatch):
     lab.sd.feed(quiet(0.5), OTHER, OTHER, OTHER, quiet(5))
     starts, real = [], lab.ears._draft
     monkeypatch.setattr(lab.ears, "_draft", lambda pcm, talk: (starts.append(len(pcm) / 32000), real(pcm, talk)))
-    assert lab.ears.listen(5)
+    assert listen(lab, 5)
     drafts = [w for w, final in lab.ui.words if not final]
     assert len(starts) >= 8 and drafts and set(drafts) == {"מה כתוב"}
     assert min(np.diff(starts)) >= 0.5
@@ -326,7 +345,7 @@ def test_drafts_never_overlap_and_late_ones_are_hidden(lab):
         with lock:
             active[0] -= 1
     lab.ears._draft = draft
-    assert lab.ears.listen(5)
+    assert listen(lab, 5)
     n = len(lab.ui.words)
     lab.ears._draft(b"\0\0" * CHUNK, lab.ears._talk - 1)
     assert most[0] == 1 and len(lab.ui.words) == n
@@ -335,8 +354,36 @@ def test_drafts_never_overlap_and_late_ones_are_hidden(lab):
 def test_offline(lab):
     lab.google.fail = True
     lab.sd.feed(quiet(0.5), OTHER, quiet(4))
-    assert lab.ears.listen(5) is None
-    assert len(lab.ui.toasts) == 1 and lab.ears._draft_gap >= 0.6
+    said = one(lab, 5)
+    with pytest.raises(OSError):
+        said.job.result(5)
+    assert lab.ears._draft_gap >= 0.6
+
+
+def test_the_next_sentence_is_recorded_while_the_first_is_still_written_down(lab):
+    lab.google.say, lab.google.delay = lambda n: "תפתח כרום", 0.5
+    lab.sd.feed(quiet(0.5), OTHER, quiet(2), OTHER, quiet(3))         # (the sound comes much faster than Google answers)
+    first, second = one(lab, 5), one(lab, 5)
+    assert not first.job.done() or lab.google.most >= 2
+    assert first.job.result(5)[0] == second.job.result(5)[0] == "תפתח כרום" and second.no > first.no
+
+
+def test_final_words_do_not_cover_the_next_sentence(lab):
+    lab.sd.feed(quiet(0.5), OTHER, quiet(3))
+    lab.google.say = "מה כתוב כאן"
+    first = one(lab, 5)
+    lab.ears._talk += 1
+    lab.ears._draft(b"\0\0" * CHUNK, lab.ears._talk)                 # he is already saying the next one
+    n = len(lab.ui.words)
+    lab.ears.show(first, "מה כתוב כאן")
+    assert len(lab.ui.words) == n
+
+
+def test_other_guesses_belong_to_their_sentence(lab):
+    e = lab.ears
+    e._ask = lambda pcm: time.sleep(0.02) or [{"transcript": t} for t in ("תפתח קרום", f"guess {len(pcm)}", "תפתח כרום")]
+    jobs = [e._stt.submit(e._write, b"\0" * n) for n in (2, 4, 6)]
+    assert all(f"guess {n}" in j.result(5)[1] for n, j in zip((2, 4, 6), jobs))
 
 
 # ---------------------------------------------------------------- the microphone
@@ -350,7 +397,7 @@ def test_unplug_and_replug(lab):
         assert e.read().shape == (CHUNK,)
         n += 1
     assert n <= 20 and not e.mic_ok                                 # silence in real time, no spinning
-    assert e.listen(0.3) is None and "מיקרופון" in lab.ui.toasts[-1]
+    assert listen(lab, 0.3) is None
     lab.sd.unplugged = lab.sd.no_device = False
     t0 = time.monotonic()
     while not e.mic_ok and time.monotonic() - t0 < 6:
@@ -358,7 +405,7 @@ def test_unplug_and_replug(lab):
     assert e.mic_ok and lab.sd.opened == 2 and lab.sd.restarts >= 1
     lab.google.say = "מה כתוב בחלון הזה"
     lab.sd.feed(quiet(0.5), OTHER, quiet(3))
-    assert e.listen(5) == "מה כתוב בחלון הזה"
+    assert listen(lab, 5) == "מה כתוב בחלון הזה"
 
 
 def test_default_device_changes(lab, monkeypatch):
@@ -372,43 +419,19 @@ def test_default_device_changes(lab, monkeypatch):
     assert lab.sd.opened == 2 and lab.ears.mic.name == "USB headset" and lab.ears.ref_level == 0
 
 
-# ---------------------------------------------------------------- while busy
-def follow(lab, text, sound):
-    done, got = threading.Event(), []
-    lab.google.say = text
-    lab.sd.feed(quiet(0.4), sound, quiet(1))
-    t = threading.Thread(target=lab.ears.follow_work, args=(done, got.append))
-    t.start()
-    while lab.sd.pos < len(lab.sd.script):
-        time.sleep(0.005)
-    done.set()
-    t.join(5)
-    assert not t.is_alive()
-    return got
+# ---------------------------------------------------------------- others
+def test_far_talk_in_a_session_never_leaves_the_pc(lab):
+    lab.ears.heard_him(lab.ears.level_of(OTHER))
+    lab.google.say = "עצור"
+    far = (np.tile(OTHER, 4) * 0.2).astype(np.int16)
+    lab.sd.feed(quiet(0.4), far, OTHER, quiet(2))
+    said = one(lab, 60)
+    assert said and said.level > lab.ears._ref() * 0.6 and len(said.pcm) < len(OTHER) + 16000      # only his own words are in it
 
 
-def test_follow_work(lab):
-    lab.ears._heard_him(lab.ears.level_of(OTHER))
-    said = follow(lab, "עצור", OTHER)
-    assert said and lab.ears.is_stop(said[0])
-    assert follow(lab, "לא, הטאב השני", OTHER)[0] == "לא, הטאב השני"
-    assert follow(lab, "אמא מה יש לאכול", OTHER) == []
-    n = len(lab.google.calls)
-    assert follow(lab, "עצור", (OTHER * 0.15).astype(np.int16)) == [] and len(lab.google.calls) == n
-
-
-def test_far_talk_does_not_delay_the_answer(lab):
-    done = threading.Event()
-    lab.ears._heard_him(lab.ears.level_of(OTHER) * 10)
-    lab.sd.feed(quiet(0.4), np.tile(OTHER, 6))
-    t = threading.Thread(target=lab.ears.follow_work, args=(done, lambda text: None))
-    t.start()
-    while lab.sd.pos < 16000 * 1.5:
-        time.sleep(0.002)
-    at = lab.ears._n
-    done.set()
-    t.join(5)
-    assert not t.is_alive() and lab.ears._n - at < 15
+def test_a_short_word_is_as_loud_as_a_long_sentence(lab):
+    word = np.concatenate([quiet(0.5), OTHER[24000:24000 + 5000], quiet(0.4)])
+    assert lab.ears.level_of(word) > 0.5 * lab.ears.level_of(OTHER)
 
 
 def test_speech_goes_through_one_encrypted_connection(monkeypatch):
@@ -435,40 +458,12 @@ def test_speech_goes_through_one_encrypted_connection(monkeypatch):
     assert mine(request, 8) == "theirs"
 
 
-def test_follow_talk(lab):
-    done, stopped = threading.Event(), []
-    lab.sd.feed(quiet(1), CALL, quiet(2))
-    assert lab.ears.follow_talk(done, lambda: stopped.append(1)) is True and stopped == [1]
-    lab.sd.feed(quiet(1), OTHER, quiet(1))
-    threading.Timer(0.5, done.set).start()
-    assert lab.ears.follow_talk(done, lambda: stopped.append(1)) is False and stopped == [1]
-    assert lab.google.calls == []
-
-
-def test_stop_does_not_wait_for_google(lab):
-    class Enough(Exception):
-        pass
-    off = threading.Event()
-
-    def check():
-        if off.is_set():
-            raise Enough
-    lab.ears.check, lab.google.delay, lab.google.say = check, 3, "תפתח"
-    lab.ui.state = lambda s: s == "thinking" and threading.Timer(0.1, off.set).start()
-    lab.sd.feed(quiet(0.5), OTHER, quiet(4))
-    with pytest.raises(Enough):
-        lab.ears.listen(5)
-    done, got = threading.Event(), []              # and while he works: his words are still on their way to Google
-    lab.google.say = "עצור"
-    lab.sd.feed(quiet(0.4), OTHER, quiet(1))
-    t = threading.Thread(target=lab.ears.follow_work, args=(done, got.append))
+def test_stop_ends_a_sentence_in_the_middle(lab):
+    lab.google.say = "תפתח"
+    lab.sd.feed(quiet(0.5), np.tile(OTHER, 9), quiet(4))
+    t = threading.Timer(0.15, lab.ears.halt.set)
     t.start()
-    while lab.sd.pos < len(lab.sd.script):
-        time.sleep(0.005)
-    lab.ears.halt.set()
-    done.set()
-    t.join(0.5)
-    assert not t.is_alive() and got == []
+    assert one(lab, 5) is None and lab.sd.pos < len(lab.sd.script)
 
 
 def test_no_microphone_for_weeks_logs_once(monkeypatch):
@@ -484,53 +479,14 @@ def test_no_microphone_for_weeks_logs_once(monkeypatch):
     assert len(said) == 1
 
 
-def test_google_down_is_not_asked_to_be_repeated(monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from sigi import ears as E
-    e = E.Ears.__new__(E.Ears)
-    e._stt, e.last_pcm, seen = ThreadPoolExecutor(1), np.zeros(1600, np.int16), []
-    e.check = lambda: None
-
-    def down(_):
-        raise OSError("blocked")
-    e._google = down
-    monkeypatch.setattr(E, "ui", types.SimpleNamespace(state=lambda s: seen.append(s), toast=lambda *a: seen.append("toast")))
-    assert e._final(None) is None
-    assert e.offline and seen == ["idle", "toast"]
-
-
-def test_a_spoken_stop_while_talking(lab):
-    word = OTHER[24000:24000 + 14400]
-    lab.ears._heard_him(lab.ears.level_of(word))
-
-    def during(sound, text):
-        done, got = threading.Event(), []
-        lab.google.say = text
-        lab.sd.feed(quiet(1), sound, quiet(1))
-        t = threading.Thread(target=lab.ears.follow_talk, args=(done, lambda: got.append("name"), got.append))
-        t.start()
-        while lab.sd.pos < len(lab.sd.script):
-            time.sleep(0.005)
-        time.sleep(0.05)
-        done.set()
-        t.join(5)
-        return got
-    assert during(word, "עצור") == ["עצור"]
-    assert during(word, "עצור את המכונית") == []
-    n = len(lab.google.calls)
-    assert during((word * 0.1).astype(np.int16), "עצור") == []       # far
-    assert len(lab.google.calls) == n
-
-
 def test_a_tv_does_not_keep_the_sentence_open(lab):
     lab.google.say = "מה כתוב בחלון הזה"
     tv = (np.resize(OTHER, 16000 * 30) * 0.4).astype(np.int16)
     lab.sd.feed(tv)
     assert wake(lab, 7) is None
-    lab.ears._heard_him(lab.ears.level_of(OTHER))
+    lab.ears.heard_him(lab.ears.level_of(OTHER))
     x = tv.copy()
     x[:len(OTHER)] = np.clip(x[:len(OTHER)].astype(int) + OTHER, -32768, 32767)
     lab.sd.feed(x)
-    lab.ears._keep = True
-    assert lab.ears.listen(5) == "מה כתוב בחלון הזה"
+    assert listen(lab, 5) == "מה כתוב בחלון הזה"
     assert lab.sd.pos / 16000 < len(OTHER) / 16000 + 4

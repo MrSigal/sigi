@@ -82,9 +82,34 @@ if mode=="ears":
         a=np.abs(x.astype(float)); w=np.convolve(a,np.ones(800)/800,"same"); end=np.nonzero(w>w.max()*.08)[0][-1]
         L=np.resize(x[:9000],R*2) if d['cond']!='junk' else fl[:R*2]; sd.script,sd.pos=np.concatenate([L,x]),0
         for _ in range(20): e.read()
-        try: t=e.listen(5)
+        try:
+            if hasattr(e,"sentence"):
+                T=time.time(); q=e.sentence(lambda: time.time()-T<8); t,e.last_alternatives=q.job.result() if q else (None,()); e.last_pcm=q.pcm if q else None
+            else: t=e.listen(5)
         except Exception as q: t="ERR "+repr(q)
         late=(sd.pos-2*R-end)/R; sent=0 if e.last_pcm is None else len(e.last_pcm)/R
         out("NEW" if NEW else "BEFORE",d["id"],t or "",late*1e3,sent=round(sent,2),dur=round(len(x)/R,2),alt=list(getattr(e,"last_alternatives",())))
         time.sleep(.2)
     os._exit(0)
+
+if mode=="junk":
+    import asyncio,types
+    sys.modules["sounddevice"]=types.SimpleNamespace(InputStream=lambda **k:types.SimpleNamespace(start=lambda:0,abort=lambda:0,close=lambda:0),_terminate=lambda:0,_initialize=lambda:0)
+    from sigi import ears as E; import edge_tts, imageio_ffmpeg
+    e=E.Ears(); t=time.time()
+    while not e.writer.model and time.time()-t<200: time.sleep(.2)
+    g=np.random.default_rng(9); n=3*R; t=np.arange(n)/R; z=np.zeros(n)
+    J=dict(silence=z,hiss=g.normal(0,900,n),hum=2500*np.sin(2*np.pi*100*t)+1200*np.sin(2*np.pi*300*t),tune=2500*sum(np.sin(2*np.pi*f*t)*(np.floor(t*4)%3==k) for k,f in enumerate((330,440,550))))
+    c=z.copy()
+    for p in g.integers(0,n-800,14): c[p:p+800]+=g.normal(0,6000,800)*np.exp(-np.arange(800)/90)
+    J["clicks"]=c; b=z.copy(); b[9000:15000]=g.normal(0,1500,6000)*np.hanning(6000); J["breath"]=b; b=z.copy(); b[9000:12000]=np.cumsum(g.normal(0,1,3000))*np.exp(-np.arange(3000)/900)*150; J["cough"]=b
+    async def say(s,v): return b"".join([c["data"] async for c in edge_tts.Communicate(s,v).stream() if c["type"]=="audio"])
+    for i,s in enumerate(["The weather tomorrow will be mostly sunny with a light wind","And that is why the company decided to sell its shares"]):
+        for v in ("en-US-GuyNeural","en-US-JennyNeural"):
+            m=asyncio.run(say(s,v)); J[f"tv{i}{v[6]}"]=np.frombuffer(subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i","pipe:0","-f","s16le","-ac","1","-ar","16000","pipe:1"],input=m,stdout=subprocess.PIPE).stdout,np.int16)
+    for k,x in J.items():
+        x=np.clip(x+g.normal(0,12,len(x)),-32768,32767).astype(np.int16).tobytes()
+        try: gg=[a["transcript"] for a in e._ask(x)][:2]
+        except Exception as q: gg=repr(q)
+        print("JUNK",k,"| result",e.writer.transcribe(x),"| google",gg,"| local",e.writer._local(x)[:2],flush=True)
+    print("HF part files",[p.name for p in (E.HERE/"data"/"models").rglob("*")]); os._exit(0)

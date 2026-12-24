@@ -64,18 +64,13 @@ jobs:
           --collect-all webview
           --collect-all clr_loader
           --collect-all pythonnet
-          --collect-submodules edge_tts
           --hidden-import pystray._win32
-          --hidden-import pygame._sdl2.audio
           --exclude-module tkinter
           --exclude-module scipy
           --exclude-module sklearn
           --exclude-module joblib
           --exclude-module pkg_resources
           --exclude-module setuptools
-          --exclude-module pygame.tests
-          --exclude-module pygame.examples
-          --exclude-module pygame.docs
           --exclude-module onnxruntime.quantization
           --exclude-module onnxruntime.transformers
           --exclude-module onnxruntime.tools
@@ -102,6 +97,11 @@ jobs:
           Get-Content selftest.txt -Encoding utf8
           if ($p.ExitCode -ne 0) { throw "self-test failed (exit $($p.ExitCode))" }
 
+      # Notepad, Edge, Explorer, Settings: types and clicks for real, with the box on the screen, and reads back what arrived.
+      - name: Type and click for real
+        timeout-minutes: 7
+        run: python tests/windows/acceptance.py
+
       # The real app walks through its states by itself (sigi/demo.py); each is photographed over a colourful desktop.
       - name: Photograph the app
         shell: pwsh
@@ -111,7 +111,6 @@ jobs:
           $env:SIGI_DEMO = "1"
           $env:SIGI_DEMO_STATE = "$env:RUNNER_TEMP\demo_state.txt"
           $env:SIGI_DATA_DIR = "$env:RUNNER_TEMP\sigi-demo"
-          $env:SDL_AUDIODRIVER = "dummy"
           Add-Type -AssemblyName System.Windows.Forms,System.Drawing
           $jpeg = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq "image/jpeg"
           $q = New-Object System.Drawing.Imaging.EncoderParameters 1
@@ -152,7 +151,6 @@ jobs:
       - name: Try the silent update
         shell: pwsh
         run: |
-          $env:SDL_AUDIODRIVER = "dummy"
           $app = "$env:LOCALAPPDATA\Programs\Sigi"; $data = "$env:APPDATA\Sigi"
           function Update {
             $s = Start-Process "$PWD\output\Sigi-Setup.exe" -PassThru -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CLOSEAPPLICATIONS","/LOG=$PWD\setup.log"

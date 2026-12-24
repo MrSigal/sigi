@@ -1,0 +1,59 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Sigi acceptance</title><style>
+body{margin:0;font:16px Arial;background:#fff;height:100vh;overflow:hidden;position:relative}
+.at{position:absolute} input,textarea{font:16px Arial;box-sizing:border-box}
+.dot{position:absolute;width:12px;height:12px;background:#f0f;border:0;padding:0;margin:0}
+#chat,#own{border:1px solid #888;white-space:pre-wrap;overflow:auto}
+#roll{overflow:auto;border:1px solid #888} option{background:#0c0;color:#0c0} option.other{background:#fff;color:#000}
+#from{background:#00f} #to{background:#0ff} #knob{background:#f80}
+</style></head><body>
+<input class="at" id="field" style="left:20px;top:170px;width:300px;height:28px">
+<input class="at" id="secret" type="password" style="left:20px;top:210px;width:300px;height:28px">
+<textarea class="at" id="area" style="left:20px;top:250px;width:300px;height:80px"></textarea>
+<div class="at" id="chat" contenteditable role="textbox" style="left:20px;top:345px;width:300px;height:60px"></div>
+<div class="at" id="own" contenteditable style="left:20px;top:420px;width:300px;height:50px"></div>
+<button class="at" id="glass" style="left:20px;top:485px;width:90px;height:26px">search</button>
+<input class="at" id="late" style="left:120px;top:485px;width:200px;height:26px;visibility:hidden">
+<label class="at" style="left:360px;top:170px"><input type="checkbox" id="check"> check</label>
+<select class="at" id="pick" style="left:360px;top:200px;width:120px;height:26px"><option class="other">one</option>
+<option class="other">two</option><option>three</option><option class="other">four</option></select>
+<div class="at" id="words" style="left:360px;top:240px;width:260px;height:24px">alpha beta gamma delta</div>
+<div class="at" id="roll" style="left:360px;top:280px;width:200px;height:110px"><div style="height:3000px;width:1500px">scroll</div></div>
+<div class="at" id="from" draggable="true" style="left:360px;top:410px;width:40px;height:40px"></div>
+<div class="at" id="to" style="left:540px;top:410px;width:60px;height:60px"></div>
+<div class="at" id="track" style="left:360px;top:490px;width:240px;height:16px;background:#ddd"><div class="at" id="knob" style="left:0;top:0;width:16px;height:16px"></div></div>
+<script>
+const $ = id => document.getElementById(id)
+let log = [], sent = [], dots = []
+const note = e => log.push({t: e.type, id: e.target.id || '', key: e.key || '', ctrl: !!e.ctrlKey, shift: !!e.shiftKey, alt: !!e.altKey,
+  b: e.button, n: e.detail, x: e.clientX, y: e.clientY})
+for (const t of ['mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'keydown', 'drop', 'paste']) addEventListener(t, note, true)
+addEventListener('contextmenu', e => e.preventDefault())
+// a chat box like WhatsApp Web: Enter sends, shift+Enter is a new line, only plain text is pasted
+$('chat').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sent.push($('chat').innerText); $('chat').innerText = '' } }
+$('chat').onpaste = e => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')) }
+// an editor that keeps the text itself and draws it again a moment later (React, Lexical, Draft)
+let own = ''
+$('own').addEventListener('beforeinput', e => { e.preventDefault()
+  const d = e.inputType === 'insertFromPaste' ? e.dataTransfer.getData('text/plain') : e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak' ? '\n' : e.data
+  if (d) own += d
+  requestAnimationFrame(() => { $('own').textContent = own; getSelection().selectAllChildren($('own')); getSelection().collapseToEnd() }) })
+// a search button whose field appears a moment after the click
+$('glass').onclick = () => setTimeout(() => { $('late').style.visibility = 'visible'; $('late').focus() }, 250)
+$('to').ondragover = e => e.preventDefault()
+let drag = null
+$('knob').onpointerdown = e => { drag = e.clientX - $('knob').offsetLeft; $('knob').setPointerCapture(e.pointerId) }
+$('knob').onpointermove = e => { if (drag !== null) $('knob').style.left = Math.max(0, Math.min(224, e.clientX - drag)) + 'px' }
+$('knob').onpointerup = () => drag = null
+function scatter() { dots.forEach(d => d.remove()); dots = []
+  const w = innerWidth, h = innerHeight
+  for (let i = 0; i < 16; i++) { const d = document.createElement('button'); d.className = 'dot'; d.id = 'dot' + i
+    d.style.left = Math.round(3 + (w - 18) * (i % 4) / 3) + (i % 3) * .5 + 'px'
+    d.style.top = Math.round(3 + (h - 18) * (i >> 2) / 3) + 'px'; document.body.append(d); dots.push(d) } return dots.length }
+function clean() { for (const i of ['field', 'secret', 'area', 'late']) $(i).value = ''; $('chat').innerText = ''; own = ''; $('own').textContent = ''
+  dots.forEach(d => d.remove()); dots = []; log = []; sent = []; $('late').style.visibility = 'hidden'; document.activeElement.blur(); return 1 }
+function box(id) { const r = $(id).getBoundingClientRect(); return [r.left, r.top, r.width, r.height] }
+new EventSource('/ask').onmessage = e => { const q = JSON.parse(e.data); let r
+  try { r = {ok: eval(q.js)} } catch (x) { r = {error: String(x)} }
+  if (r.ok === undefined) r.ok = null
+  fetch('/answer', {method: 'POST', body: JSON.stringify({n: q.n, ...r})}) }
+</script></body></html>
