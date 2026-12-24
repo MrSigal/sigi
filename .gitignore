@@ -1,0 +1,15 @@
+config.json
+reminders.json
+selftest.txt
+backup/
+__pycache__/
+build/
+dist/
+output/
+*.spec
+data/
+__pycache__/
+.pytest_cache/
+dist/
+build/
+output/
