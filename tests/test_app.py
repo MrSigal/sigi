@@ -184,6 +184,18 @@ def test_instant_that_failed_goes_to_the_brain(app, monkeypatch):
     assert app.brain.asked == ["תפתח משהו"]
 
 
+def test_direct_orders_do_not_ask_the_brain(app, monkeypatch):
+    from sigi import direct
+    asked = []
+    monkeypatch.setattr(direct, "handle", lambda t: asked.append(t) or (None if "חסר" in t else "ללחוץ על שלח?"))
+    monkeypatch.setattr(direct, "_note", "")
+    app.think("תלחץ על שלח")
+    assert asked and app.brain.asked == [] and app.follow == A.QUESTION
+    direct._note = "לא נמצא"
+    app.think("תלחץ על חסר")
+    assert app.brain.asked == ["תלחץ על חסר\n[המערכת: לא נמצא]"]
+
+
 def test_typed_needs_no_ears(app):
     app.ears, app._ears_at = None, time.monotonic() + 99
     app.typed("  open chrome ")

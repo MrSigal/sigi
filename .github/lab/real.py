@@ -17,7 +17,7 @@ def raise_(sub):
     raw.EnumWindows(P(ea),None)
     if f: u.keybd_event(0xE8,0,0,0); u.SetForegroundWindow(f[0]); time.sleep(.6)
     return bool(f)
-def value():
+def value_():
     def g():
         i,m=D._automation(); e=i.GetFocusedElement(); v=e.GetCurrentPropertyValue(30045) if e.GetCurrentPropertyValue(30043) else None
         if v is None:
@@ -25,6 +25,7 @@ def value():
         return v
     time.sleep(.15); return D._plain(D._ask_windows(g,2))
 bad=[0]
+value=value_
 def do(text, want=..., res="", see=None):
     t=time.perf_counter(); r=D.handle(text); ms=(time.perf_counter()-t)*1000
     got=(see or value)() if want is not ... else ...
@@ -33,6 +34,11 @@ def do(text, want=..., res="", see=None):
 def title():
     time.sleep(.3); return pc.front()[1].split(" - ")[0]
 def field_tests(tag):
+    global value; value=value_
+    if tag in ("role textbox","contenteditable"):
+        import json
+        def value():
+            time.sleep(.3); t=pc.front()[1]; return json.loads(t[2:t.rindex('"')+1]) if t.startswith("V ") else t
     NL="שלום מה שלומך?\n"+("\n" if tag in("role textbox","contenteditable") else "")
     print("==",tag, pc.front())
     do("תקליד שלום מה שלומך סימן שאלה","שלום מה שלומך?")

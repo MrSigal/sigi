@@ -16,5 +16,6 @@
 <p id="out">ready</p><div id="big"></div><div style="height:3000px"></div><button onclick="log('far')">רחוק מאוד</button>
 <script>
 const Q=[];function log(x){Q.push(x);document.getElementById('out').textContent=Q.join(',');document.title='T '+Q.join(',')}
+for(const i of ['ce','tb'])document.getElementById(i).oninput=e=>document.title='V '+JSON.stringify(e.target.innerText.replace(/\u00a0/g,' '));
 const n=+new URLSearchParams(location.search).get('n')||0;let h='';for(let i=0;i<n;i++)h+=`<div><a href="#">קישור מספר ${i}</a> <span>טקסט ${i}</span> <button>פעולה ${i}</button></div>`;big.innerHTML=h;
 </script></body></html>
