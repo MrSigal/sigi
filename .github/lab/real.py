@@ -4,9 +4,9 @@ os.environ["SIGI_DATA_DIR"]=os.environ["TEMP"]+"\\sg"
 from sigi import direct as D, screen as S
 from sigi.ui import ui
 import logging; logging.getLogger().addHandler(logging.StreamHandler(sys.stdout))
-from sigi.core import log; log.addHandler(logging.StreamHandler(sys.stdout)); log.setLevel(20)
+from sigi.core import log; log.setLevel(20)
 pc=S.screen.pc
-S._uia_pool(); print("uia ready", S._pool_ready.wait(60))
+S._uia_pool().submit(int); print("uia ready", S._pool_ready.wait(60))
 u=ui.u32(); raw=ctypes.WinDLL("user32")
 def raise_(sub):
     P=ctypes.WINFUNCTYPE(ctypes.c_int,ctypes.c_void_p,ctypes.c_void_p); f=[]
@@ -29,7 +29,7 @@ def do(text, want=..., res="", see=None):
     t=time.perf_counter(); r=D.handle(text); ms=(time.perf_counter()-t)*1000
     got=(see or value)() if want is not ... else ...
     ok=(got==want) and r==res; bad[0]+=not ok
-    print(f"{'OK  ' if ok else 'FAIL'} {ms:5.0f} ms {text!r} -> {r!r}"+("" if want is ... else f" | {got!r}")+("" if ok else f"  wanted {want!r} {res!r}")+f"  {D.note().strip()}", flush=True)
+    print(f"{'OK  ' if ok else 'FAIL'} {ms:5.0f} ms {text!r} -> {r!r}"+("" if want is ... else f" | {got!r}")+("" if ok else f"  wanted {want!r} {res!r}")+f"  {D.note().strip()[:110]}", flush=True)
 def title():
     time.sleep(.3); return pc.front()[1].split(" - ")[0]
 def field_tests(tag):

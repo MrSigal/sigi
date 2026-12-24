@@ -319,7 +319,9 @@ def _automation():
 def _ask_windows(fn, timeout):
     """fn on the UI Automation thread; None when it takes too long."""
     from sigi import screen as s
-    s._uia_pool()
+    pool = s._uia_pool()
+    if not s._pool_ready.is_set():
+        pool.submit(int)                                 # its thread starts, and loads what it needs, with the first job
     if not s._pool_ready.wait(3):                        # still loading, right after the start
         return None
     try:
