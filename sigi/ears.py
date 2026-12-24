@@ -1,6 +1,7 @@
 """Hearing: the wake name (on this PC), and then one sentence after the other without a gap (see sentence()).
 
 Sound leaves the PC only after a call, or as the ~3 seconds around an unsure "היי סיגי" that needs a second opinion."""
+import contextlib
 import ctypes
 import re
 import threading
@@ -17,6 +18,7 @@ from sigi.ui import ui
 from sigi.voiceid import voice_id
 
 RATE = 16000
+CALL = "היי סיגי"
 CHUNK = 1280                    # 80 ms, what the wake model expects
 STEP = CHUNK / RATE
 HUSH = bytes(int(0.5 * RATE) * 2)       # Google drops the last syllable of a recording that ends right after it
@@ -188,10 +190,12 @@ class Sentence:
 class Ears:
     FAR = 0.35                  # quieter than this part of his own voice = someone else, a phone or a TV
     SURE = 0.9                  # at this score the name was clear enough to skip the second check
+    MAYBE = 0.25                # from this part of the threshold on, the speech model on this PC looks for the name in the words
     CHECK_WAIT = 4.0            # an unsure call that Google can't confirm by then is dropped
 
     # how Google writes the name
     NAME_RE = re.compile(r"(?:^|[\s,.!?])(?:(?:היי|הי|הַי|אי|hey|hi)[\s,]*)?(סי ?גיי?|ציגי|זיגי|sigi|siggy|siggi|ziggy)(?=$|[\s,.!?])", re.I)
+    CALL_RE = re.compile(r"(?<!\S)(?:היי|הי|איי|אי)[\s,]+(?:סי ?גיי?|ציגי|זיגי)(?=$|[\s,.!?])")
     _STOP = r"(?:עצור|תעצור|עצרי|תעצרי|די|מספיק|סטופ|stop|תפסיק|תפסיקי|הפסק|חכה|תחכה|בטל|תבטל|עזוב|תעזוב|לא משנה|לא צריך)"
     STOP_NOW = re.compile(rf"(?:(?:לא|רגע|אוקיי|טוב) )*{_STOP}(?: {_STOP}| עכשיו| הכול| הכל| רגע)*", re.I)
 
@@ -225,6 +229,7 @@ class Ears:
         self.last_rms, self._n = 0.0, 0
         self.ref_level, self._ref_at = 0.0, 0.0      # how loud he himself sounds from where he sits
         self._ring, self._fresh, self._holding = deque(maxlen=26), 0, False
+        self._maybe = None                           # a faint call: [chunks until it is checked, the check]
         self._begin, self._tail = None, []           # sound that already belongs to the next sentence
         self._talk, self._shown, self._draft_gap = 0, 0, 0.0         # number of the sentence being said, and of the one on the screen
         self._guesses = threading.local()
@@ -284,7 +289,7 @@ class Ears:
         if self.ww:
             self.ww.reset()
         self._ring.clear()
-        self._fresh, self._begin, self._tail = 0, None, []
+        self._fresh, self._maybe, self._begin, self._tail = 0, None, None, []
 
     def close(self):
         self.mic.close()
@@ -360,8 +365,10 @@ class Ears:
         self._ring.append(chunk)                     # the last two seconds, so the name itself is in the recording
         self._fresh += 1
         score = self._score(chunk)
-        if self._fresh < 6 or score < float(CFG.get("wake_threshold", 0.6)):
-            return None
+        least = float(CFG.get("wake_threshold", 0.6))
+        if self._fresh < 6 or score < least:
+            return self._faint(score >= self.MAYBE * least and self._fresh >= 6)
+        self._maybe = None
         private = bool(CFG.get("only_my_voice"))
         if score >= self.SURE and not private:
             ui.state("listening")                    # react right away; an unsure call shows nothing until it is checked
@@ -378,9 +385,7 @@ class Ears:
                 quiet += 1
             if quiet >= 4 or after >= 5:
                 break
-        self.ww.reset()
-        self._ring.clear()
-        self._fresh = 0
+        self.flush_wake()
         audio, sure, extra = np.concatenate(frames), peak >= self.SURE, []
         mine = voice_id.allowed(audio, True)         # on this PC, so a stranger's unsure call is never sent out
         if not mine:
@@ -403,6 +408,42 @@ class Ears:
         self._begin = frames if going else None
         log.info(f"wake ({peak:.2f}){'' if going else ', name only'}")
         return ""
+
+    def _faint(self, maybe):
+        """The name said together with the order, or quickly, gets a low score. Then the speech model on this PC reads the last
+        two seconds, while the listening goes on: nothing is sent out, shown or lost. Returns what wait_wake() returns."""
+        if maybe and not self._maybe and self.writer.model:
+            self._maybe = [4, None]                  # the end of the name is still to come
+        if not self._maybe:
+            return None
+        wait, job = self._maybe
+        if wait:
+            self._maybe[0] -= 1
+        elif not job:
+            self._maybe[1] = self._stt.submit(self._named, np.concatenate(self._ring).tobytes())
+        elif job.done():
+            self._maybe = None
+            if not job.exception() and job.result():
+                frames = list(self._ring)
+                self.flush_wake()
+                audio = np.concatenate(frames)
+                if voice_id.allowed(audio, True):
+                    self.heard_him(self.level_of(audio), fresh=True)
+                    ui.state("listening")
+                    self.on_speech()
+                    self._begin = frames             # (only the name in it: that sentence is empty, and he goes on)
+                    log.info("wake (by its words)")
+                    return ""
+        return None
+
+    def flush_wake(self):
+        self.ww.reset()
+        self._ring.clear()
+        self._fresh = 0
+
+    def _named(self, pcm):
+        """Did the model on this PC hear the call in it?"""
+        return any(self.CALL_RE.search(t) for t, _ in self.writer.heard(pcm))
 
     def strip_name(self, text, called=False):
         """The words after the name; the text itself when there is no name in it."""
@@ -556,7 +597,10 @@ class Ears:
                     raise
 
     def _wake_text(self, pcm):
-        """What was said, preferring a guess that has the name in it."""
+        """What was said, preferring a guess that has the name in it. Only what this PC can't confirm goes to Google."""
+        with contextlib.suppress(Exception):
+            if self.writer.model and self._named(pcm):
+                return CALL
         try:
             texts = [a["transcript"] for a in self._ask(pcm)]
         except Exception as e:

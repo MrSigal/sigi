@@ -134,11 +134,11 @@ def test_a_growing_sentence_is_not_done_twice():
     assert s.finish(x) == whole and s.finish(x) == whole and m.calls <= 4 < calls
     w = S.Writer(said(), start=False)
     w.model = m
-    w._local(x[:40000])
+    w.heard(x[:40000])
     m.calls = 0
-    w._local(x[:60000])
+    w.heard(x[:60000])
     assert m.calls <= 3 and len(w.recent) == 1
-    w._local(x[5000:60000])
+    w.heard(x[5000:60000])
     assert len(w.recent) == 2                           # another sentence starts from its own beginning
 
 

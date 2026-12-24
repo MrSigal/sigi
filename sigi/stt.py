@@ -357,7 +357,7 @@ class Writer:
         if took <= self.SLOW:
             self.model = model
 
-    def _local(self, pcm):
+    def heard(self, pcm):
         """The model's readings [(text, sure)]. A sentence that grew since the last call is continued, not done again."""
         x = np.frombuffer(pcm, np.int16) if isinstance(pcm, (bytes, bytearray)) else np.asarray(pcm, np.int16)
         with self.lock:
@@ -372,7 +372,7 @@ class Writer:
     def draft(self, pcm):
         """The words so far, only for his eyes. Raises when offline without the model."""
         if self.model:
-            got = self._local(pcm)
+            got = self.heard(pcm)
             return tidy(got[0][0]) if got else ""
         alts = self.google(pcm)
         return tidy(alts[0]["transcript"]) if alts else ""
@@ -384,7 +384,7 @@ class Writer:
         local, t0 = [], time.monotonic()
         if self.model:
             try:
-                local = self._local(pcm)
+                local = self.heard(pcm)
             except Exception as e:
                 log.warning(f"speech model: {type(e).__name__}")
             if local:
