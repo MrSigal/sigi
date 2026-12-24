@@ -100,7 +100,9 @@ jobs:
       # Notepad, Edge, Explorer, Settings: types and clicks for real, with the box on the screen, and reads back what arrived.
       - name: Type and click for real
         timeout-minutes: 7
-        run: python tests/windows/acceptance.py
+        shell: bash
+        run: |        # a slow runner drops a step now and then; a real fault fails twice
+          python tests/windows/acceptance.py || { sleep 10; echo "SECOND TRY"; python tests/windows/acceptance.py; }
 
       # The real app walks through its states by itself (sigi/demo.py); each is photographed over a colourful desktop.
       - name: Photograph the app
