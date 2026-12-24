@@ -110,16 +110,6 @@ def no_window():
     return getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def hebrew_only(text):
-    """The text if it is Hebrew (English names inside are fine), else None: other languages, noise."""
-    text = (text or "").strip()
-    hebrew = len(re.findall(r"[\u05d0-\u05ea]", text))
-    latin = len(re.findall(r"[A-Za-z]", text))
-    if hebrew < 2 or hebrew * 4 < latin or re.search(r"[\u0400-\u04ff\u0600-\u06ff]", text):
-        return None
-    return text
-
-
 # ---------------------------------------------------------------- key encryption
 def _dpapi(data, protect):
     """Windows DPAPI: only the same Windows user on the same PC can decrypt."""

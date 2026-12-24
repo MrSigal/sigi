@@ -193,6 +193,6 @@ def test_download_goes_on_and_is_checked(tmp_path, monkeypatch):
 
 
 def test_his_name_and_the_dictation_orders_are_put_right():
-    assert stt.tidy("היי סיגאי, תפתח מחשבון.") == "היי סיגי, תפתח מחשבון"
-    assert stt.tidy("תתחיל להקלים") == "תתחיל להקליד" and stt.tidy("סיימתי לאקלים") == "סיימתי להקליד"
-    assert stt.tidy("סיגאית יפה") == "סיגאית יפה"
+    assert S.tidy("היי סיגאי, תפתח מחשבון.") == "היי סיגי, תפתח מחשבון"
+    assert S.tidy("תתחיל להקלים") == "תתחיל להקליד" and S.tidy("סיימתי לאקלים") == "סיימתי להקליד"
+    assert S.tidy("סיגאית יפה") == "סיגאית יפה"

@@ -534,8 +534,6 @@ def report():
 def main():
     clips = voices()
     print(f"voices ready, {time.time() - began:.0f} s")
-    for k in ("call", "once"):
-        print("PHOTO", k + ".s16", base64.b64encode(clips[k].astype(np.int16).tobytes()).decode())
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()

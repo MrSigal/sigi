@@ -790,7 +790,7 @@ class Brain:
             return True
 
     def ask(self, text, off=None):
-        """Do what he asked. Returns what to say aloud ("" = nothing). Never raises; see .error.
+        """Do what he asked. Returns the answer to show ("" = none). Never raises; see .error.
         off(): was it stopped before it began? (such a stop() is wiped out by the next line)"""
         with self.task:
             (how, heard), self.heard = self.heard, ("", ())

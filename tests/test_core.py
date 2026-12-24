@@ -176,12 +176,6 @@ def test_log_never_holds_the_key(start, tmp_path):
         assert secret not in text
 
 
-def test_hebrew_only(start):
-    f = start().hebrew_only
-    assert f(" תפתח Fortnite ") == "תפתח Fortnite"
-    assert not f("hello") and not f("привет שלום") and not f(None) and not f("א")
-
-
 def test_import_is_light():
     import subprocess
     code = "import sys, sigi.core; print([m for m in ('anthropic','webview','numpy') if m in sys.modules])"
