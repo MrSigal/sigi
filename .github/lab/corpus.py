@@ -1,6 +1,6 @@
 import asyncio,csv,io,json,os,random,subprocess,sys,tarfile,urllib.request,wave
 import numpy as np, edge_tts, imageio_ffmpeg
-SEM=asyncio.Semaphore(4); R=16000; out=sys.argv[1]; os.makedirs(out,exist_ok=True); H=os.path.dirname(__file__)
+SEM=asyncio.Semaphore(8); R=16000; out=sys.argv[1]; os.makedirs(out,exist_ok=True); H=os.path.dirname(__file__)
 S=open(H+"/sentences.txt",encoding="utf-8").read().split("\n"); S=[s for s in S if s]; NS=len(S); S+=[s for s in open(H+"/heldout.txt",encoding="utf-8").read().split("\n") if s]
 def dec(b):
     p=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i","pipe:0","-f","s16le","-ac","1","-ar","16000","pipe:1"],input=b,stdout=subprocess.PIPE,check=True,timeout=60)
