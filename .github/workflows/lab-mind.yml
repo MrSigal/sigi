@@ -1,0 +1,21 @@
+name: lab mind
+on:
+  push:
+    branches: [fix-mind]
+permissions:
+  contents: read
+jobs:
+  whole:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt edge-tts imageio-ffmpeg
+      - run: python .github/slim_packages.py
+      - run: python tests/windows/whole.py
+        env:
+          PYTHONIOENCODING: utf-8

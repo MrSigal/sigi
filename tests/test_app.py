@@ -117,7 +117,7 @@ def test_exact_commands_need_no_brain(app, ui, monkeypatch):
     assert until(lambda: answers(ui) == ["הגברתי."]) and app.brain.asked == []
     monkeypatch.setattr(A.apps, "instant", lambda t: lambda: None)       # did not work out
     app.typed("תפתח משהו")
-    assert until(lambda: app.brain.asked == ["תפתח משהו"])
+    assert until(lambda: [q.split("\n")[0] for q in app.brain.asked] == ["תפתח משהו"])
 
 
 def test_typing_needs_no_ears(app):
@@ -386,7 +386,7 @@ def test_direct_comes_first_and_dictation_takes_every_word(app, ui, monkeypatch)
         mode=mode, mine=lambda t: t.startswith("תלחץ"), handle=handle, note=lambda: " [לא נמצא]", stop=mode.clear, warm=lambda: None))
     app.typed("תלחץ על שמור")
     app.typed("תלחץ על משהו")
-    assert until(lambda: app.brain.asked == ["תלחץ על משהו [לא נמצא]"] and not app.working)
+    assert until(lambda: [q.split("\n")[0] for q in app.brain.asked] == ["תלחץ על משהו [לא נמצא]"] and not app.working)
     mode.set()
     for t in ("די", "רגע", "לא משנה", "סיימתי להקליד"):
         app.typed(t)

@@ -794,6 +794,58 @@ def find(name):
     return [] if state == "covered" else [(_label(r[0]), KINDS.get(r[1], ""), _middle(r)) for r in fits if r[3]]
 
 
+def scene():
+    """For the quick mind: {"title", "field", "names"} of what he looks at now. A third of a second at the most; {} = not known."""
+    if OS != "Windows":
+        return {}
+    from sigi import screen as s
+    from sigi.ui import ui
+    hwnd = s.screen.pc.front()[0]
+    if hwnd == ui.hwnd():
+        hwnd = ui.prev
+    if not hwnd:
+        return {}
+    out = {"title": apps._describe(hwnd)["title"][:80]}
+
+    def look():
+        f = _look()
+        if f.kind == "text":
+            i, _ = _automation()
+            e = i.GetFocusedElement()
+            out["field"] = f"\"{' '.join((e.CurrentName or 'text field').split())[:60]}\", " + (
+                "empty" if f.whole == "" or f.before == "" else f"the text before the cursor ends with: {' '.join(f.before.split())[-60:]}" if f.before else "has text")
+        names, (_, _) = [], _automation()
+        for h in _layers(hwnd):
+            found = _uia["i"].ElementFromHandle(h).FindAllBuildCache(4, _uia["seen"], _uia["cache"])
+            for n in range(min(found.Length, 400)):
+                e = found.GetElement(n)
+                name = _label(e.CachedName)
+                if name and len(name) <= 50 and e.CachedIsEnabled and name not in names:
+                    names.append(name)
+        out["names"] = names[:90]
+    pool = s._uia_pool()
+    if s._pool_ready.is_set():
+        try:
+            pool.submit(look).result(0.35)               # (it may go on; only the answer is no longer waited for)
+        except Exception as e:
+            log.info("scene: %s", type(e).__name__)
+    return dict(out)
+
+
+def put(text):
+    """Type his words, without a word like "type" before them. As handle(): None = there is no field."""
+    if mode.is_set():
+        return _sentence(text)
+    _reset()
+    return _safely(lambda: _type(written(text)))
+
+
+def press(name):
+    """Press exactly this one. As handle(): a question first when it sends, pays or deletes; None = the brain has to."""
+    _reset()
+    return _safely(lambda: _press("press", "", [name]))
+
+
 def click(match):
     """match: one of find()."""
     from sigi import screen as s

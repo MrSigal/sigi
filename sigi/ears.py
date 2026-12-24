@@ -219,6 +219,7 @@ class Ears:
         self.rec = sr.Recognizer()
         self.rec.operation_timeout = 8
         keep_line_open()
+        self.on_words = lambda job: None             # a sentence is written down (a Future); maybe he goes on with it
         self.on_speech = lambda: None                # he is talking to Sigi: time to open connections. Must return at once
         self.halt = threading.Event()                # ends a sentence in the middle: stopped by hand
         self.ww = self.vad = None
@@ -543,8 +544,12 @@ class Ears:
                 draft = self._stt.submit(self._draft, np.concatenate(frames).tobytes(), no)
             if early is None and voiced >= 3 and silent >= 3:       # Google is often slower than the pause itself
                 early = self._stt.submit(self._write, np.concatenate(frames).tobytes())
+                early.add_done_callback(self.on_words)                          # he may already be understood in the pause
             if early is not None and early.done():
                 need = pause if early.exception() else self.pause_needed(early.result()[0])
+                thought = getattr(early, "thought", None)
+                if need == pause and thought and thought.done() and thought.result().verdict == "yes" and thought.result().act != "TYPE":
+                    need = min(pause, 0.5)           # a whole order, and it is understood: nothing to wait for
                 if quiet >= need:
                     break
             elif voiced < 3 and quiet >= pause:      # a cough or a click
