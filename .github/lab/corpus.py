@@ -1,7 +1,7 @@
 import asyncio,csv,io,json,os,random,subprocess,sys,tarfile,urllib.request,wave
 import numpy as np, edge_tts, imageio_ffmpeg
 SEM=asyncio.Semaphore(4); R=16000; out=sys.argv[1]; os.makedirs(out,exist_ok=True); H=os.path.dirname(__file__)
-S=open(H+"/sentences.txt",encoding="utf-8").read().split("\n"); S=[s for s in S if s]
+S=open(H+"/sentences.txt",encoding="utf-8").read().split("\n"); S=[s for s in S if s]; NS=len(S); S+=[s for s in open(H+"/heldout.txt",encoding="utf-8").read().split("\n") if s]
 def dec(b):
     p=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i","pipe:0","-f","s16le","-ac","1","-ar","16000","pipe:1"],input=b,stdout=subprocess.PIPE,check=True,timeout=60)
     return np.frombuffer(p.stdout,np.int16).astype(np.float32)
@@ -47,7 +47,7 @@ async def main():
         x,y=X[i],Y[i]
         if x is None or y is None: print("MISSING",i); continue
         for k,(a,c) in enumerate([(x,"clean"),(y,bad[i%6]),(x,bad[(i+1+i//6)%6])]):
-            n=f"s{i:02d}{k}"; save(n,cond(a,c,np.random.default_rng(i*10+k))); idx.append(dict(id=n,ref=s,cond=c))
+            n=f"s{i:02d}{k}" if i<NS else f"h{i-NS:02d}{k}"; save(n,cond(a,c,np.random.default_rng(i*10+k))); idx.append(dict(id=n,ref=s,cond=c))
     u="https://huggingface.co/datasets/google/fleurs/resolve/main/data/he_il/"
     rows=[r.split("\t") for r in urllib.request.urlopen(u+"dev.tsv",timeout=60).read().decode().split("\n") if r]
     want={}; seen=set()

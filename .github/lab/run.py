@@ -1,7 +1,7 @@
 import json,os,sys,time,wave,threading,types,subprocess,urllib.request,uuid
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
-sys.path.insert(0,os.getcwd()); mode,C=sys.argv[1],sys.argv[2]; A=sys.argv[3:]
+sys.path.insert(0,os.getcwd()); mode,C=sys.argv[1],sys.argv[2]; NEW=mode=="ears"; mode="ears" if mode=="before" else mode; A=sys.argv[3:]
 I=json.load(open(C+"/index.json",encoding="utf-8")); R=16000
 def pcm(i):
     with wave.open(f"{C}/{i}.wav") as w: return np.frombuffer(w.readframes(w.getnframes()),np.int16)
@@ -26,7 +26,7 @@ if mode=="zip":
     if os.path.exists("sigi/stt.py"):
         from sigi import stt
         from pathlib import Path
-        for name,th,beam,hot in (("m_b4h0",4,4,0),("m_b4h3",4,4,.3),("m_b4h6",4,4,.6),("m_b4h10",4,4,1.),("m_b4h15",4,4,1.5),("m_b8h6",4,8,.6),("m_2t",2,4,.6)):
+        for name,th,beam,hot in (("m_h8",4,4,.8),("m_h8b6",4,6,.8),("m_h0",4,4,0)):
             e=stt.Hebrew(Path(m),threads=th); e.BEAM,e.HOT=beam,hot
             for d in I:
                 x=pcm(d["id"]); q=e.begin(); t=time.time(); q.hear(x[:-8000]); full=(time.time()-t)*1e3; t=time.time(); f=q.finish(x); ms=(time.time()-t)*1e3
@@ -73,32 +73,18 @@ if mode=="ears":
         wait=play
     sd=SD(); sys.modules["sounddevice"]=sd
     from sigi import ears as E
-    e=E.Ears(); ready=getattr(e,"local_ready",None)
-    if ready: print("local",ready(400))
-    real=e._ask
-    from sigi import stt; from pathlib import Path; hb=stt.Hebrew(Path("m"),4); pool=ThreadPoolExecutor(6)
-    def var(name,i,p):
-        t=time.time()
-        try: a=real(p.tobytes()); out(name,i,a[0]["transcript"] if a else "",(time.time()-t)*1e3,alt=[q["transcript"] for q in a[1:4]],conf=a[0].get("confidence") if a else None)
-        except Exception as q: out(name,i,"",0,err=repr(q))
+    e=E.Ears(); t=time.time()
+    while NEW and not e.writer.model and time.time()-t<200: time.sleep(.2)
+    print("model after",round(time.time()-t,1),flush=True)
+    import psutil; print("memory MB",psutil.Process().memory_info().rss>>20)
     for d in I[sh::n]:
-        x=pcm(d["id"]); e.ref_level=0; got=[]
-        def ask(p,real=real,got=got):
-            a=real(p); got.append([(q["transcript"],q.get("confidence")) for q in a[:3]]); return a
-        e._ask=ask; e.flush(); end=0
+        x=pcm(d["id"]); e.ref_level=0; e.noise=None; e._history.clear(); e.flush()
         a=np.abs(x.astype(float)); w=np.convolve(a,np.ones(800)/800,"same"); end=np.nonzero(w>w.max()*.08)[0][-1]
-        sd.script,sd.pos=np.concatenate([fl[:4000],x]),0
+        L=np.resize(x[:9000],R*2) if d['cond']!='junk' else fl[:R*2]; sd.script,sd.pos=np.concatenate([L,x]),0
+        for _ in range(20): e.read()
         try: t=e.listen(5)
         except Exception as q: t="ERR "+repr(q)
-        late=(sd.pos-4000-end)/R; sent=0 if e.last_pcm is None else len(e.last_pcm)/R
-        out("ears",d["id"],t or "",late*1e3,sent=round(sent,2),dur=round(len(x)/R,2),last=got[-1:] ,alt=getattr(e,"last_alternatives",None))
-        P=e.last_pcm
-        if P is not None:
-            z=lambda s,v=0: np.concatenate([P,np.random.default_rng(3).normal(0,v,int(s*R)).astype(np.int16)])
-            l=e.level_of(P); k=min(12,max(1,3000/max(l,1))); G=np.clip(z(.6).astype(float)*k,-32768,32767).astype(np.int16); B=np.concatenate([np.zeros(4000,np.int16),z(.6)])
-            fs=[pool.submit(var,n,d["id"],q) for n,q in dict(c_p0=P,c_p3=z(.3),c_p6=z(.6),c_p10=z(1.),c_n6=z(.6,15),c_g6=G,c_b6=B).items()]
-            t=time.time(); r=hb.begin().finish(P); out("c_local",d["id"],r[0][0] if r else "",(time.time()-t)*1e3,sure=r[0][1] if r else 0)
-            [q.result() for q in fs]
-        else: [out(n,d["id"],"",0) for n in "c_p0 c_p3 c_p6 c_p10 c_n6 c_g6 c_b6 c_local".split()]
+        late=(sd.pos-2*R-end)/R; sent=0 if e.last_pcm is None else len(e.last_pcm)/R
+        out("NEW" if NEW else "BEFORE",d["id"],t or "",late*1e3,sent=round(sent,2),dur=round(len(x)/R,2),alt=list(getattr(e,"last_alternatives",())))
         time.sleep(.2)
     os._exit(0)

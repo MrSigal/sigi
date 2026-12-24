@@ -11,14 +11,15 @@ from concurrent.futures import ThreadPoolExecutor, wait
 import numpy as np
 
 from sigi import apps
-from sigi.core import CFG, HERE, OS, hebrew_only, log
+from sigi.core import CFG, HERE, OS, log
+from sigi.stt import Writer
 from sigi.ui import ui
 from sigi.voiceid import voice_id
 
 RATE = 16000
 CHUNK = 1280                    # 80 ms, what the wake model expects
 STEP = CHUNK / RATE
-MIN_CONFIDENCE = 0.25           # Hebrew gets low scores from Google; below this it is noise
+HUSH = bytes(int(0.5 * RATE) * 2)       # Google drops the last syllable of a recording that ends right after it
 
 
 def rms(x):
@@ -222,6 +223,8 @@ class Ears:
         self._words_lock = threading.Lock()
         self._stt = ThreadPoolExecutor(max_workers=4, thread_name_prefix="stt")
         self._judge = ThreadPoolExecutor(max_workers=1, thread_name_prefix="judge")
+        self.writer = Writer(self._ask)
+        self.last_alternatives = ()                  # other plausible readings of the last sentence, best first
         self.mic = Mic()
         self._mic_no = self.mic.changed
 
@@ -279,20 +282,24 @@ class Ears:
 
     def close(self):
         self.mic.close()
+        self.writer.close()
         self._stt.shutdown(wait=False, cancel_futures=True)
         self._judge.shutdown(wait=False, cancel_futures=True)
 
     def _louder(self, chunk):
         """The speech detector is deaf to a quiet microphone: give it the loudness it knows."""
         now = rms(chunk)
-        gain = 2500 / max(now, 8 * (self.noise or 40.0), max(self._history, default=0.0), 1.0)
+        gain = 1200 / max(now, 8 * (self.noise or 40.0), float(np.percentile(self._history, 90)) if self._history else 0.0, 1.0)
         return chunk if gain <= 1.2 else (chunk * min(gain, 10.0)).astype(np.int16)
 
     def speech_prob(self, chunk):
         """0..1: is this chunk human speech?"""
         if self.vad is not None:
             try:
-                return float(self.vad.predict(self._louder(chunk), frame_size=640))
+                p = float(self.vad.predict(self._louder(chunk), frame_size=640))
+                if 0.1 <= p < 0.5 and rms(chunk) > 6 * max(self.noise or 1e9, 10.0):      # it doubts some voices; far above
+                    p = max(p, 0.5 if p >= 0.2 else 0.4)                                # the room's noise its doubt is enough
+                return p
             except Exception:
                 pass
         return 1.0 if rms(chunk) > max(350.0, (self.noise or 0.0) * 2.5) else 0.0
@@ -611,18 +618,16 @@ class Ears:
     def _ask(self, pcm):
         """[{transcript, confidence?}], best first. The only place where sound leaves the PC. Raises when offline."""
         try:
-            res = self.rec.recognize_google(self.sr.AudioData(pcm, RATE, 2), language="he-IL", show_all=True)
+            res = self.rec.recognize_google(self.sr.AudioData(pcm + HUSH, RATE, 2), language="he-IL", show_all=True)
         except self.sr.UnknownValueError:
             return []
         alts = res.get("alternative") if isinstance(res, dict) else None
         return [a for a in alts or [] if a.get("transcript")]
 
     def _google(self, pcm):
-        """The Hebrew text, or None if it was not clearly Hebrew speech."""
-        alts = self._ask(pcm)
-        if not alts or alts[0].get("confidence", 1.0) < MIN_CONFIDENCE:
-            return None
-        return hebrew_only(alts[0]["transcript"].strip())
+        """The text, or None when nothing reliable was heard."""
+        text, self.last_alternatives = self.writer.transcribe(pcm)
+        return text
 
     def _wake_text(self, pcm):
         """What was said, preferring a guess that has the name in it."""
@@ -637,12 +642,11 @@ class Ears:
         """The words so far, only for his eyes."""
         t0 = time.monotonic()
         try:
-            alts = self._ask(pcm)
+            t = self._strip_name(self.writer.draft(pcm))
         except Exception:
             self._draft_gap = 3.0                    # offline or blocked: don't hammer
             return
         self._draft_gap = min(3.0, max(0.6, time.monotonic() - t0))
-        t = self._strip_name(alts[0]["transcript"]) if alts else ""
         with self._words_lock:
             if t and talk == self._talk:
                 ui.hearing(t)

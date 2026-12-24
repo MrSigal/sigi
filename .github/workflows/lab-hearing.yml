@@ -16,7 +16,7 @@ jobs:
         with: {python-version: "3.12"}
       - uses: actions/cache@v4
         id: c
-        with: {path: corpus, key: corpus-v2}
+        with: {path: corpus, key: corpus-v3}
       - if: steps.c.outputs.cache-hit != 'true'
         run: pip install -q edge-tts numpy imageio-ffmpeg && python -u .github/lab/corpus.py corpus && ls corpus | wc -l
       - uses: actions/upload-artifact@v4
@@ -40,7 +40,7 @@ jobs:
     if: contains(github.event.head_commit.message, '[ears]')
     runs-on: windows-latest
     timeout-minutes: 25
-    strategy: {matrix: {s: [0,1,2,3]}}
+    strategy: {matrix: {w: [ears, before], s: [0,1,2,3]}}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,8 +48,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with: {name: corpus, path: corpus}
       - run: |
-          mkdir m; for f in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do curl -sSLfo m/$f $HF/ivrit-ai/zipformer2-66m-streaming-he/resolve/ee769a2a13b887f91572eec349458bfb0fe79e7a/sherpa-onnx/$f; done
-          pip install -q -r requirements.txt && python .github/lab/run.py ears corpus ${{ matrix.s }} 4
+          pip install -q -r requirements.txt
+          if [ ${{ matrix.w }} = before ]; then curl -sSLfo sigi/ears.py -H "Authorization: Bearer ${{ github.token }}" https://raw.githubusercontent.com/MrSigal/sigi/8a335d1/sigi/ears.py; fi
+          python .github/lab/run.py ${{ matrix.w }} corpus ${{ matrix.s }} 4
   whisper:
     needs: prep
     if: contains(github.event.head_commit.message, '[whisper]')
