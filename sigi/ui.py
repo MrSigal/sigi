@@ -586,6 +586,7 @@ class UI:
                 self.unseen = False                                 # this computer can't: stay with the clean picture
                 log.info("glass: no live picture on this computer")
             return False
+        self._spoiled = 0
         if still and max(ImageChops.difference(inside, still[0]).getextrema()[1], ImageChops.difference(rim, still[1]).getextrema()[1]) < 5:
             return False
         img = wide.crop((m, 0, m + w, h))

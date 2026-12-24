@@ -38,9 +38,15 @@ def main():
     end = time.time() + 40
     while ui.clear is None and time.time() < end: time.sleep(.1)
     print("PROOF clear", ui.clear, "unseen", ui.unseen, "tries", ui._tries, f"{time.time() - end + 40:.1f}s")
+    plain_judge = ui.spoiled
+    def judge(i, r, s):
+        x = plain_judge(i, r, s)
+        if x: print("  SPOILED?", time.time() % 1000, i.getextrema(), ImageStat.Stat(r).mean, ImageStat.Stat(s[0]).mean if s else None, ImageStat.Stat(s[1]).mean if s else None)
+        return x
+    ui.spoiled = judge
     def round_(tag, kinds):
         for k in kinds:
-            desk(k); ui._area = ui._screen_in_use(); clean = grab(); t = time.time(); words(); live = grab()
+            print("--", k, time.time() % 1000, ui.shape_now); desk(k); print("  up", time.time() % 1000); ui._area = ui._screen_in_use(); clean = grab(); t = time.time(); words(); live = grab()
             n = [0]; real = ui._see_through
             def count(*a, **kw):
                 r = real(*a, **kw); n[0] += r; return r
@@ -51,9 +57,9 @@ def main():
             m = lambda i, b: ImageStat.Stat(i.convert("L").crop(b)).mean[0]
             print(f"{tag} {k}: live-clean diff {diff(clean, live):.2f}; bubble {m(clean, pill):.0f} -> {m(seen, pill):.0f}; margin diff {diff(clean.crop(ring), seen.crop(ring)):.2f}; pictures/s {n[0] / 2:.1f}; class {ui.window.evaluate_js('document.body.className')!r} unseen {ui.unseen} spoiled {ui._spoiled}")
             off()
-    round_("new", ("white", "editor", "black", "photo", "game"))
+    round_("new", ("white", "editor", "black", "photo", "game", "black", "game", "white", "photo"))
     # a driver that paints black where the hidden window is, in every live picture
-    good = ui._grab
+    good = ui._grab; ui.spoiled = plain_judge
     def broken(x, y, w_, h_):
         i = good(x, y, w_, h_); r = ui.rect()
         if r and w_ > 100 and ui.visible: i.paste((0, 0, 0), (r[0] - x, r[1] - y, r[2] - x, r[3] - y))
