@@ -9,12 +9,12 @@ defaults: {run: {shell: bash}}
 jobs:
   prep:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - run: pip install -q edge-tts numpy imageio-ffmpeg && python .github/lab/corpus.py corpus && ls corpus | wc -l
+      - run: pip install -q edge-tts numpy imageio-ffmpeg && python -u .github/lab/corpus.py corpus && ls corpus | wc -l
       - uses: actions/upload-artifact@v4
         with: {name: corpus, path: corpus}
   google:

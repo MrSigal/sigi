@@ -1,16 +1,17 @@
 import asyncio,csv,io,json,os,random,subprocess,sys,tarfile,urllib.request,wave
 import numpy as np, edge_tts, imageio_ffmpeg
-R=16000; out=sys.argv[1]; os.makedirs(out,exist_ok=True); H=os.path.dirname(__file__)
+SEM=asyncio.Semaphore(6); R=16000; out=sys.argv[1]; os.makedirs(out,exist_ok=True); H=os.path.dirname(__file__)
 S=open(H+"/sentences.txt",encoding="utf-8").read().split("\n"); S=[s for s in S if s]
 def dec(b):
-    p=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i","pipe:0","-f","s16le","-ac","1","-ar","16000","pipe:1"],input=b,stdout=subprocess.PIPE,check=True)
+    p=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i","pipe:0","-f","s16le","-ac","1","-ar","16000","pipe:1"],input=b,stdout=subprocess.PIPE,check=True,timeout=60)
     return np.frombuffer(p.stdout,np.int16).astype(np.float32)
 async def tts(t,v,r):
     for k in range(4):
         try:
-            b=b"".join([c["data"] async for c in edge_tts.Communicate(t,v,rate=r).stream() if c["type"]=="audio"])
+            async def go(): return b"".join([c["data"] async for c in edge_tts.Communicate(t,v,rate=r).stream() if c["type"]=="audio"])
+            async with SEM: b=await asyncio.wait_for(go(),15)
             if b: return dec(b)
-        except Exception as e: print("tts",e); await asyncio.sleep(2)
+        except Exception as e: print("tts",repr(e),flush=True); await asyncio.sleep(2)
 def band(x,lo,hi):
     f=np.fft.rfft(x); q=np.fft.rfftfreq(len(x),1/R); f*=1/(1+np.exp((lo-q)/(lo*.08+1)))*1/(1+np.exp((q-hi)/(hi*.05))); return np.fft.irfft(f,len(x))
 def room(x,g,rt=.45,wet=.5):
@@ -33,18 +34,22 @@ def save(n,x):
     with wave.open(f"{out}/{n}.wav","wb") as w: w.setnchannels(1); w.setsampwidth(2); w.setframerate(R); w.writeframes(x.tobytes())
 async def main():
     idx=[]; bad=["room","noise","quiet","clipped","headset","laptop"]
+    V=["he-IL-AvriNeural","he-IL-HilaNeural"]
+    X=await asyncio.gather(*[tts(s,V[i%2],["+0%","+20%","-10%","+35%"][i//2%4]) for i,s in enumerate(S)])
+    Y=await asyncio.gather(*[tts(s,V[1-i%2],["+15%","+0%","+30%"][i%3]) for i,s in enumerate(S)])
+    print("tts done",flush=True)
     for i,s in enumerate(S):
-        x=await tts(s,["he-IL-AvriNeural","he-IL-HilaNeural"][i%2],["+0%","+20%","-10%","+35%"][i//2%4]); assert x is not None
-        y=await tts(s,["he-IL-HilaNeural","he-IL-AvriNeural"][i%2],["+15%","+0%","+30%"][i%3])
+        x,y=X[i],Y[i]
+        if x is None or y is None: print("MISSING",i); continue
         for k,(a,c) in enumerate([(x,"clean"),(y,bad[i%6]),(x,bad[(i+1+i//6)%6])]):
             n=f"s{i:02d}{k}"; save(n,cond(a,c,np.random.default_rng(i*10+k))); idx.append(dict(id=n,ref=s,cond=c))
     u="https://huggingface.co/datasets/google/fleurs/resolve/main/data/he_il/"
-    rows=[r.split("\t") for r in urllib.request.urlopen(u+"dev.tsv").read().decode().split("\n") if r]
+    rows=[r.split("\t") for r in urllib.request.urlopen(u+"dev.tsv",timeout=60).read().decode().split("\n") if r]
     want={}; seen=set()
     for r in rows:
         if r[0] not in seen and int(r[5])<R*13: seen.add(r[0]); want[r[1]]=r[3]
         if len(want)==50: break
-    t=tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(u+"audio/dev.tar.gz").read()))
+    t=tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(u+"audio/dev.tar.gz",timeout=60).read()))
     for m in t:
         n=os.path.basename(m.name)
         if n in want:
