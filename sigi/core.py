@@ -170,23 +170,20 @@ def unprotect_secret(value):
 
 # ---------------------------------------------------------------- settings
 MODELS = ("claude-haiku-5-5", "claude-sonnet-5-6")
-VOICES = ("he-IL-AvriNeural", "he-IL-HilaNeural")
 DEFAULTS = {
     "anthropic_api_key": "",
     "model": MODELS[0],
     "daily_cap": 1.0,               # USD per day
-    "voice": VOICES[0],
-    "speak": True,
     "wake_threshold": 0.6,          # lower = wakes more easily
     "hotkey": "ctrl+alt+space",     # "" = off
     "only_my_voice": False,
     "start_with_windows": True,
     "pause_seconds": 0.9,           # silence that ends a sentence
-    "follow_up_seconds": 8.0,       # keeps listening after an answer
+    "session_seconds": 25.0,        # quiet that ends a session: nothing said, done or left to read
 }
-_CHOICES = {"model": MODELS, "voice": VOICES}
+_CHOICES = {"model": MODELS}
 _RANGES = {"daily_cap": (0.05, 100.0), "wake_threshold": (0.2, 0.95), "pause_seconds": (0.4, 3.5),
-           "follow_up_seconds": (0.0, 30.0)}
+           "session_seconds": (1.0, 120.0)}
 _HOTKEY = re.compile(r"((ctrl|alt|shift|win)\+)+([a-z0-9]|f([1-9]|1[0-9]|2[0-4])|space)")
 _lock = threading.RLock()
 _blob = ("", "")                    # (plain key, its encrypted form on disk)

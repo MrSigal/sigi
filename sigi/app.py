@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
-"""The loop that ties it together: called (name, hotkey or typed) -> does it -> answers -> listens a little longer -> rests.
+"""The live session. Called (name or hotkey), he talks and Sigi listens without a gap until it has been quiet for a while,
+also while it works and while an answer is on the screen.
 
-Threads: one loop thread owns the microphone, the brain and the voice. While it works or talks, one helper thread reads
-the microphone beside it and is joined before the loop reads again. Everybody else (page, hotkey, tray) only sets events,
-fills queues or calls the stop() methods, so nobody waits for anybody."""
+Three threads, and none waits for another:
+  listen()  owns the microphone: the name, and in a session sentence after sentence
+  follow()  takes the sentences in the order he said them, as soon as each is written down, and hands them to route()
+  work()    does the tasks, one after the other
+route() is the one place where every sentence, spoken or typed, finds its way: stop, wait, goodbye, into the running task,
+or a task of its own."""
 import contextlib
 import os
 import queue
@@ -11,6 +15,7 @@ import re
 import sys
 import threading
 import time
+from collections import deque, namedtuple
 from concurrent.futures import Future
 
 from sigi import apps, core, system
@@ -18,107 +23,105 @@ from sigi.core import BACKGROUND_START, CFG, HERE, OS, VERSION, clean_value, log
 from sigi.ears import Ears
 from sigi.overlay import HOLD, overlay
 from sigi.ui import ui
-from sigi.voice import Speaker
 from sigi.voiceid import voice_id
+try:
+    from sigi import direct                       # dictation and pressing a named button, without Claude
+except ImportError:
+    direct = None
 
-BYE = re.compile(r"(?:היי )?(?:סיגי )?(?:זהו|זהו זה|זה הכו?ל|תודה|תודה רבה|לא תודה|זהו תודה|תודה זהו|עזוב|לא משנה|לא צריך|לך לישון)"
+NAME = r"(?:(?:היי )?סיגי )?"
+BYE = re.compile(NAME + r"(?:זהו|זהו זה|זה הכו?ל|תודה|תודה רבה|לא תודה|זהו תודה|תודה זהו|עזוב|לא משנה|לא צריך|לך לישון)"
                  r"(?: תודה)?(?: סיגי)?(?: זהו)?")
-# after "תגיד הבא כשסיימת" he may need a while; in that time only words like these count
-NEXT = re.compile(r"^(?:אוקיי |אוקי |טוב |יופי |כן |זהו |הנה )?(?:ה?בא|הלאה|עשיתי|סיימתי|גמרתי|הצלחתי|מצאתי|לחצתי|פתחתי|נכנסתי|בחרתי|"
-                  r"כתבתי|הקלדתי|תמשיך|המשך|מה עכשיו|ומה עכשיו|מה הלאה|ואז|ועכשיו|איפה|לא מוצא|לא רואה|אני לא|זה לא|לא עובד)(?=[ ,.?!]|$)")
-WAIT = re.compile(r"(?:היי )?(?:סיגי )?רגע(?: רגע| אחד| סיגי)*")            # while he works: stop, and hear what comes next
-FIRST, GUIDE, QUESTION = 8.0, 45.0, 12.0          # seconds to wait: after a call, while guiding, after a question
+_WAIT = r"(?:רגע|רק רגע|שנייה|רק שנייה|חכה|תחכה|חכי|תחכי)"
+WAIT = re.compile(rf"{NAME}{_WAIT}(?: {_WAIT}| אחד| אחת| סיגי)*")              # hold what you do, and hear what comes next
+GO_ON = re.compile(NAME + r"(?:אוקיי |אוקי |טוב |כן )?(?:תמשיך|המשך|אפשר להמשיך)(?: הלאה| סיגי)?")
+YES = re.compile(NAME + r"(?:כן|בטח|תמשיך|מאשר|קדימה|יאללה|אוקיי|בסדר|תשלח|שלח|תמחק|תאשר)(?: (?:כן|בטח|תמשיך|בבקשה|סיגי|קדימה|תעשה את זה))*")
 AGREES = re.compile(r"(?:כן|בטח|תמשיך|מאשר|קדימה|יאללה|אוקיי|בסדר|תשלח|שלח|תמחק|תאשר)(?= |$)")       # may permit something
-FAR = 0.35                                        # quieter than this part of his own voice = not him
-SURELY = 0.5                                      # the same, for a "yes"
+# said while he works, these change what he is doing: don't wait for the step he is at. Everything else joins the list
+STEER = re.compile(NAME + r"(?:(?:לא|אל|בעצם|אבל|רגע|חכה|שנייה|עצור|תעצור|תפסיק|די|עזוב|תעזוב|בטל|תבטל|טעות|טעית|במקום|דווקא|קודם|לפני זה|תתקן|תחליף|תשנה)(?= )"
+                   r"|.*(?<!\S)(?:התכוונתי|לא את זה|לא זה|לא ככה|לא שם|במקום זה)(?!\S))")
+SOUND = re.compile(r"ווליום|עוצמה|סאונד|מוזיקה|שיר|פאוז|תגביר|הגבר|תנמיך|הנמך|תחליש|תשתיק|השתק")          # these disturb no task
+GUIDE = 60.0                                      # seconds of quiet that are fine while he follows a mark on the screen
+DICTATING = 90.0                                  # the same, while he dictates
+SURELY = 0.5                                      # a "yes" that is quieter than this part of his own voice may be the television's
+SLOW = 14.0                                       # seconds until words that still aren't written down are given up
 OOPS = "משהו השתבש. נסה שוב."
 
-
-class Interrupted(Exception):
-    """The microphone loop has to stop listening now."""
-
-
-class Mute:
-    """When the voice can't start: answers are only written."""
-    speaking = False
-
-    def say(self, text, off=None): return False
-    preview = say
-
-    def stop(self): pass
-    warm = stop
+Task = namedtuple("Task", "text alternatives how at was")          # how: called | overheard (nobody said the name) | typed
 
 
 def plain(text):
     return " ".join(re.sub(r"[.,!?]", " ", text or "").split())
 
 
+def reading(text):
+    """Seconds to read it. (hud.html counts the same)"""
+    return min(20.0, 3.0 + 0.065 * len(text))
+
+
 class Assistant:
     def __init__(self):
-        self.ears = self.brain = self.thread = None
-        self.speaker = Mute()
-        self.phase = "starting"                   # starting | idle | hearing | learning | working | speaking
-        self.overheard = False                    # in the follow-up window: words may not be for Sigi
-        self.talking = False                      # in a spoken conversation
-        self.text_q, self.jobs, self.late = queue.Queue(), queue.Queue(), queue.Queue()
-        self.called = threading.Event()           # hotkey, a click, or "היי סיגי" while he talked
-        self.cancel = threading.Event()           # ends listening at the next sound chunk
-        self.halt = threading.Event()             # stopped by hand: go to rest
-        self.stopped = threading.Event()          # this task was stopped (by hand or by voice)
-        self.follow = 0.0                         # how long to listen after the last answer
-        self.hotkey = None
+        self.ears = self.brain = self.hotkey = None
+        self.starting, self.learning = True, False
+        self.live = False                         # a session is open: everything he says is for Sigi
+        self.working = False                      # work() has something to do
+        self.last = 0.0                           # when something was last said, done or read: the quiet is counted from here
+        self.asked = 0.0                          # since when a question of Sigi is on the screen (0 = none)
+        self.bye = False                          # he said thanks: the session ends with the work
+        self.extra = 0                            # what he added to the running task
+        self.drops = 0                            # a sentence that is on its way while he stops everything is off too
+        self.tasks, self.turn = deque(), threading.Condition(threading.RLock())
+        self.said, self.news = deque(), threading.Condition()
+        self.jobs = queue.Queue()
+        self.called = threading.Event()           # hotkey or a click: open a session
+        self.over = threading.Event()             # stopped by hand: the session ends in the middle of a word
+        self.stopped = threading.Event()          # the running task was stopped
         self._ears_at, self._ears_wait, self._denied, self._warm_at = 0.0, 5.0, -99.0, -99.0
 
     # ------------------------------------------------------------------ from other threads
     def call(self):
-        """Hotkey or a click on the box: talk; when he is busy, stop."""
-        phase, ears = self.phase, self.ears
-        if phase in ("working", "speaking", "learning") or (phase == "hearing" and not self.overheard) \
-                or (phase == "idle" and getattr(ears, "_holding", False)):    # (the sentence right after "היי סיגי")
+        """Hotkey, or a click on the box: opens a session; when one is open or he works, ends everything."""
+        if self.live or self.working or self.learning:
             self.stop()
-            return
-        self.called.set()
-        if self.phase == "hearing":
-            self.cancel.set()
+        else:
+            self.called.set()
 
     def stop(self):
-        """Everything ends now, also what was waiting its turn. (The reason is always set before the wake-up: see hear.)"""
-        self.halt.set()
-        self.stopped.set()
+        """By hand: everything ends now, also the session."""
+        busy = self.working
+        self.over.set()
         self.called.clear()
-        self.text_q, self.late = queue.Queue(), queue.Queue()
-        if self.phase in ("idle", "hearing", "learning"):
-            self.cancel.set()
+        self.drop()
+        ui.state("idle")
+        if busy:
+            ui.toast("עצרתי")
+
+    def drop(self):
+        """What he does and what waits its turn is off, and so is what he said before."""
+        with self.turn, self.news:
+            self.said.clear()
+            self.tasks.clear()
+            self.stopped.set()                    # (also for a task that begins in this moment, see work)
+            self.asked, self.extra, self.drops = 0.0, 0, self.drops + 1
+        if direct:
+            direct.stop()
         if self.brain:
             self.brain.stop()
-        self.speaker.stop()
         overlay.clear()
 
     def typed(self, text):
-        text = str(text or "").strip()[:4000]
-        if not text:
-            return
-        phase = self.phase
-        if Ears.is_stop(text) or (phase == "working" and WAIT.fullmatch(plain(text))):
-            self.stop()
-        elif phase == "working" and self.brain and self.brain.correct(text):
-            log.info("correction, typed")
-        else:
-            self.text_q.put(text)
-            if phase == "speaking":
-                self.speaker.stop()
-            elif phase == "hearing":
-                self.cancel.set()
+        if text := str(text or "").strip()[:4000]:
+            self.route(text, how="typed")
 
     def in_loop(self, fn, timeout):
-        """Run fn on the loop thread (it owns the microphone) and return its result."""
+        """Run fn on the thread that owns the microphone and return its result."""
         job = Future()
         self.jobs.put((job, fn))
         try:
             return job.result(timeout)
         finally:
             if not job.cancel() and not job.done():     # not started by now: don't surprise him later
-                self.cancel.set()                 # still listening, but nobody waits for the answer
+                self.over.set()                   # still listening, but nobody waits for the answer
 
     def quit(self):
         log.info("quit")
@@ -139,91 +142,301 @@ class Assistant:
     # ------------------------------------------------------------------ parts
     def load_brain(self):
         from sigi.brain import Brain
-        self.brain = Brain()
+        brain = Brain()
+        brain.on_answer = self.answer             # an answer on the way, while it goes on with what he added
+        self.brain = brain
 
     def open_ears(self):
         """Also called again later when it failed. A microphone that comes and goes is handled inside Ears."""
         try:
-            ears = Ears()
+            self.use_ears(Ears())
         except Exception as e:
             log.warning(f"no ears yet: {type(e).__name__}: {e}")
-            self._ears_at, self._ears_wait = time.monotonic() + self._ears_wait, min(60.0, self._ears_wait * 2)
-            return
-        self.use_ears(ears)
+            self._later()
 
     def use_ears(self, ears):
-        """From now on listening can be ended by self.cancel (only on the loop thread; helpers read on)."""
-        read = ears.read
-
-        def check():
-            if self.cancel.is_set() and threading.current_thread() is self.thread:
-                raise Interrupted
-
-        def interruptible():
-            check()
-            return read()
-        ears.read, ears.check, ears.halt = interruptible, check, self.halt
+        ears.halt = self.over
         ears.on_speech = self.warm                # before his sentence ends, so the first request finds an open connection
         self.ears, self._ears_wait = ears, 5.0
 
     def drop_ears(self):
         ears, self.ears = self.ears, None
-        self._ears_at = time.monotonic() + self._ears_wait
-        self._ears_wait = min(60.0, self._ears_wait * 2)
+        self._later()
         with contextlib.suppress(Exception):
             ears.close()
 
+    def _later(self):
+        self._ears_at = time.monotonic() + self._ears_wait
+        self._ears_wait = min(60.0, self._ears_wait * 2)
+
     def warm(self):
-        """Open the connections while he is still talking."""
-        self.speaker.warm()
+        """Open the connection while he is still talking."""
+        if direct:
+            direct.warm()
         if self.brain and CFG.get("anthropic_api_key") and time.monotonic() - self._warm_at > 60:
             self._warm_at = time.monotonic()
             threading.Thread(target=self.brain.warm, daemon=True, name="warm").start()
 
-    @contextlib.contextmanager
-    def beside(self, name, *args):
-        """ears.<name>(done, *args) listens on its own thread as long as the block runs. Yields a list with its result."""
-        done, out, t = threading.Event(), [], None
-        if self.ears:
-            follow = getattr(self.ears, name)
+    def settle(self):
+        """What the box shows when nothing is being done."""
+        with self.turn:
+            if not self.working:
+                ui.state("listening" if self.live and not self.over.is_set() else "idle")
 
-            def run():
-                try:
-                    out.append(follow(done, *args))
-                except Exception:
-                    log.exception(name)
-            self.ears.flush()
-            t = threading.Thread(target=run, daemon=True, name=name)
-            t.start()
-        try:
-            yield out
-        finally:
-            done.set()
-            if t:
-                t.join(8)
-                if t.is_alive():                  # two readers would tear the sound apart: start over with a new one
-                    log.error(f"{name} is stuck")
+    # ------------------------------------------------------------------ listen(): the microphone
+    def listen(self):
+        while True:
+            try:
+                self.listen_once()
+            except Exception:
+                log.exception("listening")        # typing and the hotkey go on; the microphone is tried again soon
+                if self.ears:
                     self.drop_ears()
 
-    # ------------------------------------------------------------------ one request
-    def heard_working(self, text):
-        """Words for him while he works (from the helper thread)."""
-        if Ears.is_stop(text) or WAIT.fullmatch(plain(text)):
-            self.stopped.set()
-            self.brain.stop()
-            self.late = queue.Queue()             # what he said before that is off too
-        elif self.brain.correct(text):
-            ui.hearing(text)
-        elif self.brain.consent.pending:
-            log.info("said before the question was heard")       # so it is no answer to it
+    def listen_once(self):
+        """One piece of sound at rest; a whole session when he calls."""
+        self.over.clear()
+        self.run_job()
+        if self.called.is_set():
+            self.called.clear()
+            self.session()
+        elif not self.ears:
+            if time.monotonic() >= self._ears_at:
+                self.open_ears()
+            time.sleep(0.05)
         else:
-            self.late.put(text)                   # he had just finished: it is the next request
+            heard = self.ears.wait_wake(self.ears.read())
+            if heard == voice_id.DENIED:
+                self.denied()
+            elif heard is not None and not self.over.is_set():
+                self.session()
 
-    def do(self, text):
-        """What to say about it: "" = nothing, None = it wasn't meant for him."""
-        was, self.follow = self.follow, float(CFG.get("follow_up_seconds", 8.0))
+    def session(self):
+        """From the call until it has been quiet for a while."""
+        if not (self.ears and self.ears.mic_ok):
+            ui.toast("לא מוצא מיקרופון. אפשר לכתוב לי.", "warn")
+            ui.write()
+            return
+        self.last, self.bye, self.live = time.monotonic(), False, True
+        ui.js("conversation", True)
+        self.settle()
+        self.warm()
         try:
-            act = apps.instant(text)
+            while said := self.ears.sentence(self.alive):
+                with self.news:
+                    if self.over.is_set():
+                        break
+                    self.said.append(said)
+                said.job.add_done_callback(self._ring)
+        finally:
+            self.live = False
+            if self.brain_waits():
+                self.drop()                       # he left it waiting
+            ui.js("conversation", False)
+            self.settle()
+        if not self.ears.mic_ok:
+            ui.toast("לא מוצא מיקרופון. בדוק שהוא מחובר.", "warn")
+        self.ears.flush()
+
+    def alive(self):
+        """Between two sentences: does the session go on?"""
+        if not self.ears.mic_ok:
+            return False
+        if self.said or self.working and not self.brain_waits():
+            return True
+        quiet = DICTATING if self.dictating() else GUIDE if self.brain and self.brain.guiding else CFG["session_seconds"]
+        return not self.bye and time.monotonic() - self.last < quiet
+
+    @staticmethod
+    def dictating():
+        return bool(direct and direct.mode.is_set())
+
+    def brain_waits(self):
+        return bool(self.brain and self.brain.paused.is_set())
+
+    def denied(self):
+        self.settle()
+        if time.monotonic() - self._denied > 20:  # once, not for every sentence on TV
+            self._denied = time.monotonic()
+            ui.toast("אני מגיב רק לקול שאני מכיר.", "warn")
+
+    # ------------------------------------------------------------------ follow(): from sound to words, in his order
+    def _ring(self, _):
+        with self.news:
+            self.news.notify_all()
+
+    def _next(self):
+        """The first sentence, once its words are known; only a stop overtakes the ones before it."""
+        for i, said in enumerate(self.said):
+            done = said.job.done()
+            if i == 0 and (done or time.monotonic() - said.at > SLOW + len(said.pcm) / 16000):
+                return said
+            if done and not said.job.exception() and Ears.is_stop(said.job.result()[0]):
+                return said
+
+    def follow(self):
+        while True:
+            with self.news:
+                self.news.wait_for(self._next, 0.5)
+                drops = self.drops
+                if said := self._next():
+                    while self.said.popleft() is not said:
+                        pass
+            if said:
+                try:
+                    self.take(said, drops)
+                except Exception:
+                    log.exception("a sentence")
+
+    def take(self, said, drops):
+        """One sentence whose words are known: was it him, and did he talk to Sigi?"""
+        try:
+            text, others = said.job.result(0)
+        except Exception as e:                    # not his fault: he isn't asked to say it again
+            log.warning(f"no words: {type(e).__name__}")
+            ui.toast("אני לא מצליח להבין דיבור. בדוק את האינטרנט.", "warn")
+            return
+        ears, ref = self.ears, self.ears._ref() if self.ears else 0.0
+        if not ears or not self.his(said, text or "", ref):
+            ui.js("forgetLast")
+            return
+        if not text:
+            ui.js("forgetLast")
+            if not self.working and said.level >= SURELY * ref:
+                ui.toast("לא הבנתי. תגיד שוב?", "warn")
+            return
+        if said.level >= SURELY * ref:
+            ears.heard_him(said.level)
+        words = ears.strip_name(text, said.called) if not self.dictating() else text      # ("סיגי, ..." ends the dictation)
+        if len(re.findall(r"\w", words)) < 2:
+            self.last = time.monotonic()          # only the name: he goes on in a moment
+            return
+        if drops != self.drops:
+            return
+        ears.show(said, words)
+        self.route(words, others, "called" if said.called or words != text.strip(" ,.!?") else "overheard", said.at)
+
+    def his(self, said, text, ref):
+        """Cheap checks on this PC; the brain decides about the rest (IGNORE)."""
+        if said.level < ref * Ears.FAR:
+            log.info("not for me: too far")
+            return False
+        # a "yes" can send, pay or run something: the television must not say it for him
+        if AGREES.match(plain(text)) and said.level < ref * SURELY:
+            log.info("a yes, but not surely his")
+            return False
+        return voice_id.allowed(said.pcm, True)   # (always true unless he asked for only his voice)
+
+    # ------------------------------------------------------------------ the one place where a sentence finds its way
+    def route(self, text, alternatives=(), how="typed", at=None):
+        """text: what he said, without the name; alternatives: other guesses of the recognition; at: when he began to say it.
+        Takes a few ms and never waits. Order matters: what must be immediate comes first."""
+        bare, now, was = plain(text), time.monotonic(), self.last
+        at, self.last, self.bye = at or now, now, False
+        brain, busy = self.brain, self.working
+        if self.dictating():                      # every word is text now, also "רגע" or "די"
+            self.begin(Task(text, alternatives, how, now, was))
+            return
+        if WAIT.fullmatch(bare):                  # hold it where it is
+            if busy and brain and brain.pause():
+                ui.action("מחכה לך")
+            return
+        if Ears.is_stop(text) or BYE.fullmatch(bare):
+            if not Ears.is_stop(text):
+                if busy:
+                    self.bye = True               # "תודה" in the middle: finish, and then go
+                    return
+                if brain:
+                    brain.leaving = 0.0           # and after an approved shutdown it doesn't call it off
+            self.drop()                           # also a question that waits for a yes, and the marks
+            if busy:
+                ui.toast("עצרתי")                 # the session goes on
+            else:
+                self.bye = True
+            return
+        if self.brain_waits() and (GO_ON.fullmatch(bare) or YES.fullmatch(bare)):
+            brain.resume()
+            ui.action("ממשיך")
+            return
+        if YES.fullmatch(bare) and (at < self.asked or busy and not self.asked):
+            log.info("said before the question was seen")        # so it is no answer to it
+            return
+        self.asked = 0.0
+        if busy:
+            if SOUND.search(bare) and (act := apps.instant(text)):
+                threading.Thread(target=self.aside, args=(act,), daemon=True, name="aside").start()
+                return
+            steer = self.brain_waits() or bool(STEER.match(bare))
+            if brain and brain.correct(text, now=steer, alternatives=alternatives):
+                self.extra += not steer
+                ui.js("waiting", self.extra + len(self.tasks))
+                return
+        self.begin(Task(text, alternatives, how, now, was))
+
+    def begin(self, task):
+        with self.turn:
+            self.tasks.append(task)
+            self.turn.notify_all()
+            if self.working:
+                ui.js("waiting", self.extra + len(self.tasks))
+
+    def aside(self, act):
+        """Thread: louder, quieter, the next song, while he goes on with his work."""
+        try:
+            if answer := act():
+                self.answer(answer)
+        except Exception:
+            log.exception("instant")
+
+    # ------------------------------------------------------------------ work()
+    def work(self):
+        while True:
+            with self.turn:
+                self.turn.wait_for(lambda: self.tasks)
+                task = self.tasks.popleft()
+                self.stopped.clear()
+                self.working, self.extra = True, 0
+                ui.js("waiting", len(self.tasks))
+                ui.state("thinking")
+            mine = True
+            try:
+                mine = self.do(task)
+            except Exception:
+                log.exception("task")
+                ui.toast(OOPS, "error")
+            with self.turn:
+                self.extra = 0
+                if mine:
+                    self.last = max(self.last, time.monotonic())
+                elif self.last == task.at:
+                    self.last = task.was          # somebody else talked: that doesn't keep the session open
+                if self.tasks:
+                    continue
+                self.working = False
+                ui.js("waiting", 0)
+                if not mine and not self.said:
+                    ui.js("forgetLast")
+                self.settle()
+
+    def do(self, task):
+        """False if it wasn't meant for Sigi. First what needs no Claude: exact typing and buttons, then everyday commands."""
+        text = task.text
+        try:
+            if direct and (self.dictating() or not (self.brain and self.brain.consent.pending) and direct.mine(text)):
+                from sigi.screen import STOP
+                with self.turn:
+                    if self.stopped.is_set():
+                        return True
+                    STOP.clear()                  # of an older stop
+                ui.state("working")
+                overlay.clear()
+                answer = direct.handle(text)
+                if answer is not None:
+                    if not self.stopped.is_set():
+                        self.answer(answer)
+                    return True
+                text += direct.note()
+            act = apps.instant(task.text)
             if act and not self.stopped.is_set():
                 if self.brain:
                     self.brain.consent.pending = None         # he went on to something else
@@ -232,28 +445,37 @@ class Assistant:
                 overlay.clear()
                 answer = act()
                 if answer is not None:
-                    return answer
+                    self.answer(answer)
+                    return True
         except Exception:
             log.exception("instant")
         if self.stopped.is_set():
-            return ""
+            return True
         if not self.brain:
             self.load_brain()
-        with self.beside("follow_work", self.heard_working):
-            answer = self.brain.ask(text, self.stopped.is_set)
-        if self.brain.error == "no_key":
+        brain = self.brain
+        brain.heard = task.how, list(task.alternatives)
+        answer = brain.ask(text, self.stopped.is_set)
+        if brain.error == "no_key":
             ui.settings()
-        if self.brain.marks:
-            threading.Thread(target=self.guide, args=(self.brain.marks,), daemon=True, name="guide").start()
-        if self.brain.ignored:
-            if self.overheard:
-                self.follow = was                 # somebody else talked: he still has all the time he had
-            return None
-        if self.brain.guiding:
-            self.follow = max(self.follow, GUIDE)
-        elif (answer or "").rstrip().endswith("?"):
-            self.follow = max(self.follow, QUESTION)
-        return answer or ""
+        if brain.marks:
+            threading.Thread(target=self.guide, args=(brain.marks,), daemon=True, name="guide").start()
+        if brain.ignored:
+            return False
+        if not self.stopped.is_set():
+            self.answer(answer)
+        return True
+
+    def answer(self, text):
+        """Written in the box, long enough to be read. Nobody waits for it: he can talk over it."""
+        if not text:
+            return
+        command = self.brain.consent.command() if self.brain else ""
+        text = f"{text} {command}".strip()        # he approves the command itself, not its description
+        ui.say("sigi", text)
+        now = time.monotonic()
+        self.last = max(self.last, now + reading(text))
+        self.asked = now if text.endswith("?") or command or self.brain and self.brain.consent.pending else 0.0
 
     def guide(self, marks):
         """Thread: marks leave when he clicked one or they no longer fit the screen; after his click the next step comes."""
@@ -269,155 +491,15 @@ class Assistant:
                 return
             overlay.clear()
             if what == "click" and brain.click_next:
-                if self.phase == "speaking":
-                    self.speaker.stop()           # he was faster than the sentence
                 time.sleep(0.6)                   # his click opens something
                 if not current():
                     return                        # he said "הבא" himself, or stopped
-                if self.talking:
-                    self.late.put(CLICKED)
-                    if self.phase == "hearing":
-                        self.cancel.set()
-                else:
-                    self.text_q.put(CLICKED)
+                self.begin(Task(CLICKED, (), "called", time.monotonic(), self.last))
             brain.marks = []
         except Exception:
             log.exception("guide")
 
-    def think(self, text):
-        """Do it and answer. False if it wasn't meant for him."""
-        self.phase = "working"
-        self.stopped.clear()
-        if self.halt.is_set():                    # stopped by hand a moment before
-            self.stopped.set()
-        try:
-            ui.state("thinking")
-            answer = self.do(text)
-            if self.stopped.is_set():
-                ui.state("idle")
-                ui.toast("עצרתי")
-                return True
-            if answer is None:
-                ui.js("forgetLast")
-                ui.state("idle")
-                return False
-            if answer:
-                command = self.brain.consent.command() if self.brain else ""
-                ui.say("sigi", f"{answer} {command}".strip())       # he approves the command itself, not its description
-                self.phase = "speaking"
-
-                def enough(word):
-                    if f" {plain(word)} " not in f" {plain(answer)} ":       # (not his own voice from the speakers)
-                        self.stopped.set()
-                        self.speaker.stop()
-                with self.beside("follow_talk", self.speaker.stop, enough) as hit:
-                    self.speaker.say(answer, lambda: self.stopped.is_set() or not self.text_q.empty())
-                if any(hit) and not self.halt.is_set() and self.ears:
-                    self.ears._keep = True        # what he said right after the name is already in the buffer
-                    self.called.set()
-            return True
-        finally:
-            self.phase = "idle"
-
-    # ------------------------------------------------------------------ hearing
-    def hear(self, timeout, locked):
-        """One spoken sentence or None. locked: only from the owner, if he asked for that."""
-        if not self.ears:
-            return None
-        self.phase, self.ears.last_pcm = "hearing", None
-        self.cancel.clear()                       # an old one; who sets it from now on ends listen()
-        try:
-            if self.halt.is_set() or self.called.is_set() or not self.text_q.empty() or (self.overheard and not self.late.empty()):
-                return None                       # stop, hotkey, typing or his click came just now
-            q = self.ears.listen(timeout)
-        except Interrupted:
-            self.cancel.clear()
-            return None
-        finally:
-            self.phase = "idle"
-        if q and locked and not voice_id.allowed(self.ears.last_pcm):
-            self.ears.last_pcm = None
-            ui.js("forgetLast")
-            return None
-        return q
-
-    def meant_for_me(self, text, ref, waiting):
-        """Talk in the follow-up window. Cheap checks on this PC; the brain decides about the rest."""
-        if Ears.NAME_RE.search(text):
-            return True
-        pcm = self.ears.last_pcm
-        if pcm is not None and ref and self.ears.level_of(pcm) < ref * FAR:
-            log.info("not for me: too far")
-            return False
-        # a "yes" can send, pay or run something: the television must not say it for him
-        if AGREES.match(plain(text)) and pcm is not None \
-                and (self.ears.level_of(pcm) < ref * SURELY or not voice_id.allowed(pcm, True)):
-            log.info("a yes, but not surely his")
-            return False
-        return bool(NEXT.search(plain(text))) or not waiting or bool(apps.instant(text))
-
-    def unclear(self):
-        """He did speak just now, but no words came out of it."""
-        return bool(self.ears and self.ears.last_pcm is not None and not getattr(self.ears, "offline", False) and not self.halt.is_set() and self.text_q.empty())
-
-    def converse(self, words, locked):
-        """From the call until it has been quiet for a while."""
-        self.overheard = False
-        if not (self.ears and self.ears.mic_ok):
-            ui.toast("לא מוצא מיקרופון. אפשר לכתוב לי.", "warn")
-            ui.write()
-            return
-        q = words or self.hear(FIRST, locked)
-        if not q and self.unclear():
-            q = self.hear(FIRST, locked)          # the box goes back to listening: once more
-            if not q and self.unclear():
-                ui.state("idle")
-                ui.toast("לא הבנתי. נסה שוב, או כתוב לי.", "warn")
-        if not q:
-            return
-        ui.js("conversation", True)
-        ref, last, self.talking = 0.0, time.monotonic(), True
-        try:
-            while not self.halt.is_set():
-                if q:
-                    if BYE.fullmatch(plain(q)) or Ears.is_stop(q):
-                        if self.brain:
-                            if not Ears.is_stop(q):
-                                self.brain.leaving = 0.0      # "תודה" after an approved shutdown doesn't call it off
-                            self.brain.stop()     # a question that waits for a yes is off, and so are the marks
-                        break
-                    waited = time.monotonic() - last
-                    if self.overheard and not self.meant_for_me(q, ref, waited > float(CFG.get("follow_up_seconds", 8.0))):
-                        ui.js("forgetLast")
-                        self.ears.ref_level = ref            # a stranger's loudness is not his
-                    elif self.think(q):
-                        last = time.monotonic()
-                    elif self.overheard and self.ears:
-                        self.ears.ref_level = ref
-                if self.halt.is_set() or not self.text_q.empty() or not self.ears:
-                    break
-                if self.called.is_set():
-                    self.called.clear()
-                    self.overheard, q, last = False, self.hear(FIRST, locked), time.monotonic()
-                    continue
-                with contextlib.suppress(queue.Empty):     # (never get(): a stop swaps the queue at any moment)
-                    q, self.overheard = self.late.get_nowait(), False
-                    continue
-                left = self.follow - (time.monotonic() - last)
-                if left <= 0.5:
-                    break
-                self.overheard, ref = True, self.ears.ref_level
-                q = self.hear(left, locked)
-        finally:
-            self.overheard = self.talking = False
-            ui.js("conversation", False)
-
-    def denied(self):
-        ui.state("idle")
-        if time.monotonic() - self._denied > 20:  # once, not for every sentence on TV
-            self._denied = time.monotonic()
-            ui.toast("אני מגיב רק לקול שאני מכיר.", "warn")
-
+    # ------------------------------------------------------------------ learning his voice
     def run_job(self):
         with contextlib.suppress(queue.Empty):
             job, fn = self.jobs.get_nowait()
@@ -426,84 +508,27 @@ class Assistant:
                     job.set_result(fn())
                 except Exception as e:
                     job.set_exception(e)
-                finally:
-                    self.phase = "idle"
-                    self.cancel.clear()
-
-    def wait_trigger(self):
-        """Blocks until ("text", words) | ("voice", "") | ("wake", words or "")."""
-        self.phase = "idle"
-        self.cancel.clear()
-        ui.state("idle")
-        if self.ears:
-            self.ears.last_pcm = None             # the recording of his last sentence
-        if self.ears and self.text_q.empty() and not self.called.is_set():
-            self.ears.flush()
-        while True:
-            self.halt.clear()                     # before taking the next request, so a stop right after it counts
-            with contextlib.suppress(queue.Empty):
-                return "text", self.text_q.get_nowait()
-            if self.called.is_set():
-                self.called.clear()
-                return "voice", ""
-            self.run_job()
-            if not self.ears:
-                if time.monotonic() >= self._ears_at:
-                    self.open_ears()
-                time.sleep(0.05)
-                continue
-            try:
-                said = self.ears.wait_wake(self.ears.read())
-            except Interrupted:
-                self.cancel.clear()
-                self.ears.flush()                 # the name is still in there: it would call him again at once
-                ui.state("idle")
-                continue
-            except Exception:
-                log.exception("listening")        # typing and the hotkey go on; the microphone is tried again soon
-                self.drop_ears()
-                continue
-            if said == voice_id.DENIED:
-                self.denied()
-            elif said is not None:
-                return "wake", said
-
-    def turn(self):
-        kind, words = self.wait_trigger()
-        self.late = queue.Queue()                 # words from an older task don't start now
-        self.warm()
-        if kind == "text":
-            self.think(words)
-            if self.called.is_set():              # "היי סיגי" while the answer was read out
-                self.called.clear()
-                words = ""
-            else:
-                try:
-                    words = self.late.get_nowait()
-                except queue.Empty:
-                    return
-        if kind == "voice" and self.ears:
-            self.ears._keep = True                # nothing was played, so his first word needn't wait for silence
-        self.converse(words, locked=kind == "wake")
 
     def learn_voice(self):
-        """On the loop thread: four short recordings -> the voice print."""
+        """On the microphone's thread: four short recordings -> the voice print."""
         if not (self.ears and self.ears.mic_ok):
             return {"ok": False, "error": "לא מוצא מיקרופון. בדוק שהוא מחובר."}
-        self.phase, clips = "learning", []
-        self.halt.clear()
+        clips, self.learning = [], True
         try:
             for _ in range(6):
                 self.ears.beep()
-                self.ears.listen(6.0)
-                pcm = self.ears.last_pcm
-                if pcm is not None and len(pcm) >= 0.7 * 16000:
-                    clips.append(pcm)
+                time.sleep(0.15)                  # let the beep die out
+                self.ears.flush()
+                end = time.monotonic() + 6
+                said = self.ears.sentence(lambda: time.monotonic() < end)
+                if self.over.is_set():
+                    return {"ok": False, "error": "עצרתי. אפשר לנסות שוב."}
+                if said and len(said.pcm) >= 0.7 * 16000:
+                    clips.append(said.pcm)
                 if len(clips) == 4:
                     break
-        except Interrupted:
-            return {"ok": False, "error": "עצרתי. אפשר לנסות שוב."}
         finally:
+            self.learning = False
             ui.state("idle")
         ok, why = voice_id.enroll(clips) if len(clips) >= 3 else (False, "few")
         if ok:
@@ -523,39 +548,25 @@ class Assistant:
             time.sleep(12 * 3600)
 
     def start(self):
-        """The loop thread. Starts silently: nothing is shown or said until he is called."""
-        self.thread = threading.current_thread()
+        """Starts silently: nothing is shown until he calls."""
         if not ui.ready.wait(60):
             log.error("the page did not load")
         self.hotkey = system.Hotkey(CFG.get("hotkey", ""), self.call)
-        for name, load in (("voice", lambda: setattr(self, "speaker", Speaker())), ("brain", self.load_brain),
-                           ("hotkey", self.hotkey.start), ("apps", apps.warm)):
+        for name, load in (("brain", self.load_brain), ("hotkey", self.hotkey.start), ("apps", apps.warm)):
             try:                                  # whatever fails, the rest goes on
                 load()
             except Exception:
                 log.exception(name)
-        jobs = [lambda: system.set_start_with_windows(bool(CFG.get("start_with_windows", True))), self.updates]
+        jobs = [lambda: system.set_start_with_windows(bool(CFG.get("start_with_windows", True))), self.updates, self.follow, self.work]
         if CFG.get("only_my_voice"):
             jobs.append(voice_id.ready)
         for job in jobs:
             threading.Thread(target=job, daemon=True).start()
         self.warm()
         self.open_ears()
+        self.starting = False
         log.info(f"Sigi {VERSION} is ready")
-        while True:
-            self.safe_turn()
-
-    def safe_turn(self):
-        try:
-            self.turn()
-        except Interrupted:
-            pass
-        except Exception:
-            log.exception("turn")
-            self.phase = "idle"
-            ui.state("idle")
-            ui.toast(OOPS, "error")
-            time.sleep(0.3)
+        self.listen()
 
 
 # ---------------------------------------------------------------- the page's calls
@@ -611,7 +622,7 @@ class Api:
         return {**{k: v for k, v in CFG.items() if k != "anthropic_api_key"},
                 "has_key": bool(CFG.get("anthropic_api_key")), "version": VERSION, "spent_today": spent,
                 "voice_enrolled": voice_id.enrolled,
-                "mic_ok": app.phase == "starting" or bool(app.ears and app.ears.mic_ok)}
+                "mic_ok": app.starting or bool(app.ears and app.ears.mic_ok)}
 
     def save_settings(self, changes):
         with self._lock:
@@ -646,8 +657,6 @@ class Api:
             if "hotkey" in new and hotkey:
                 hotkey.set(was["hotkey"])
             return {"ok": False, "error": "לא הצלחתי לשמור. בדוק שיש מקום פנוי במחשב."}
-        if new.get("speak") is False:
-            self._app.speaker.stop()
         if "start_with_windows" in new:
             threading.Thread(target=system.set_start_with_windows, args=(new["start_with_windows"],), daemon=True).start()
         if "anthropic_api_key" in new:
@@ -655,17 +664,8 @@ class Api:
             self._app.warm()
         return {"ok": False, "error": error} if error else {"ok": True}      # no credit: saved, but he has to know
 
-    def test_voice(self, voice):
-        if voice not in core.VOICES:
-            return {"ok": False}
-        try:
-            return {"ok": bool(self._app.speaker.preview(voice))}
-        finally:
-            if self._app.phase == "idle":         # the voice said "speaking", and no turn will end that
-                ui.state("idle")
-
     def enroll_voice(self):
-        if self._app.phase not in ("idle", "starting"):
+        if self._app.live or self._app.working or self._app.learning:
             return {"ok": False, "error": "אני באמצע משהו. נסה עוד רגע."}
         try:
             return self._app.in_loop(self._app.learn_voice, 90)
@@ -804,14 +804,6 @@ def selftest():
         locked = core.protect_secret("test-key-123")
         assert locked.startswith("dpapi:") and core.unprotect_secret(locked) == "test-key-123"
 
-    def sound():
-        os.environ["SDL_AUDIODRIVER"] = "dummy"
-        import aiohttp, edge_tts, pygame                                         # noqa: E401, F401
-        from sigi import voice
-        pygame.mixer.init(*voice.FORMAT, voice.BUFFER, allowedchanges=0)
-        assert pygame.mixer.Sound(buffer=bytes(4800)).get_length() > 0
-        pygame.mixer.quit()
-
     def google():
         import speech_recognition as sr
         assert sr.AudioData(bytes(32000), 16000, 2).get_flac_data()
@@ -848,7 +840,7 @@ def selftest():
         from sigi import overlay as o
         return str(o.selftest())
 
-    modules = "numpy sounddevice speech_recognition edge_tts pygame webview anthropic httpx onnxruntime openwakeword PIL pystray".split()
+    modules = "numpy sounddevice speech_recognition webview anthropic httpx onnxruntime openwakeword PIL pystray".split()
     for mod in modules + (["comtypes", "uiautomation"] if OS == "Windows" else []):
         step(f"import {mod}", lambda m=mod: __import__(m) and None)
     step("brain", lambda: __import__("sigi.brain", fromlist=["Brain"]).Brain() and None)
@@ -857,7 +849,6 @@ def selftest():
     step("wake name", peaks)
     step("ears", ears)
     step("voice lock model", speaker_model)
-    step("voice output", sound)
     step("speech recognition", google)
     step("instant commands", commands)
     step("window page", page)

@@ -75,7 +75,7 @@ def test_first_run_defaults(start, tmp_path):
 def test_damaged_settings_survive(start, tmp_path, bad):
     put(tmp_path, "sigi.json", bad)
     core = start()
-    assert disk(tmp_path)["voice"] == core.DEFAULTS["voice"]
+    assert disk(tmp_path)["model"] == core.DEFAULTS["model"]
     assert (tmp_path / "sigi.bad").exists()
 
 
@@ -95,15 +95,15 @@ def test_unreadable_for_a_moment_is_not_overwritten(start, tmp_path, monkeypatch
 
 
 def test_unknown_and_bad_values(start, tmp_path):
-    put(tmp_path, "sigi.json", {"memory": "x", "daily_cap": -5, "wake_threshold": "0.5", "speak": "yes",
-                                "model": "gpt", "pause_seconds": float("nan"), "follow_up_seconds": True,
+    put(tmp_path, "sigi.json", {"memory": "x", "daily_cap": -5, "wake_threshold": "0.5", "start_with_windows": "yes",
+                                "model": "gpt", "pause_seconds": float("nan"), "session_seconds": True,
                                 "hotkey": "Ctrl + Shift + F9", "only_my_voice": 1})
     core = start()
     assert core.CFG == {**core.DEFAULTS, "daily_cap": 0.05, "wake_threshold": 0.5, "hotkey": "ctrl+shift+f9",
                         "only_my_voice": True}
-    core.CFG.update(junk=1, voice=None)
+    core.CFG.update(junk=1, model=None)
     assert core.save_config()
-    assert "junk" not in core.CFG and core.CFG["voice"] == core.DEFAULTS["voice"]
+    assert "junk" not in core.CFG and core.CFG["model"] == core.DEFAULTS["model"]
     assert set(disk(tmp_path)) == set(core.DEFAULTS)
 
 
@@ -121,7 +121,7 @@ def test_key_that_cannot_be_decrypted_stays_on_disk(start, tmp_path):
     put(tmp_path, "sigi.json", {"anthropic_api_key": foreign})
     core = start()
     assert core.CFG["anthropic_api_key"] == ""
-    core.CFG["speak"] = False
+    core.CFG["start_with_windows"] = False
     core.save_config()
     assert disk(tmp_path)["anthropic_api_key"] == foreign
     core.CFG["anthropic_api_key"] = KEY
@@ -150,7 +150,7 @@ def test_failed_save_keeps_previous_file(start, tmp_path, monkeypatch):
         raise PermissionError("busy")
     monkeypatch.setattr(core.os, "replace", fail)
     monkeypatch.setattr(core.time, "sleep", lambda s: None)
-    core.CFG["speak"] = False
+    core.CFG["start_with_windows"] = False
     assert core.save_config() is False
     assert (tmp_path / "sigi.json").read_bytes() == before
     assert not list(tmp_path.glob("*.tmp"))

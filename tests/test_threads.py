@@ -1,17 +1,17 @@
 """Threads: stops, clicks and words that arrive at the worst moment, and hundreds of random turns that must not hang."""
 import contextlib
 import faulthandler
-import queue
 import random
 import sys
 import threading
 import time
 import types
+from concurrent.futures import Future
 
 import numpy as np
 import pytest
 
-from sigi import app as A, brain as B, ears as E, ui as U, voice as V
+from sigi import app as A, brain as B, ears as E, ui as U
 from sigi.core import CFG, DEFAULTS
 
 LOUD = np.full(16000, 1000, np.int16)
@@ -72,37 +72,28 @@ class Quiet:
     def __getattr__(self, name): return lambda *a, **k: (self.calls.append((name, *a)), {"ok": True})[1]
 
 
-class Voice(V.Speaker):
-    """The real rules of say / stop / preview, without sound."""
-    def __init__(self):
-        self._news, self._lock, self._gen, self._cache = threading.Condition(), threading.Lock(), 0, {}
-        self._quiet_until, self._speaking, self.length, self._tidy = 0.0, False, 0.02, threading.Timer(1, int)
-        self._device, self._loop, self.heard = types.SimpleNamespace(open=lambda: True), None, []
-
-    def warm(self): pass
-    def _silence(self): pass
-
-    def _feed(self, text, voice):
-        f = V._Feed(text, voice)
-        f.done = f.ok = True
-        return f
-
-    def _play(self, feeds, gen):
-        self.heard.append(" ".join(f.text for f in feeds))
-        with self._news:
-            self._news.wait_for(lambda: self._gen != gen, self.length)
-        return True
+def said(text, level=1000.0, called=False, others=()):
+    """A sentence whose words are already known."""
+    job = Future()
+    job.set_result((text, others))
+    return E.Sentence(1, time.monotonic(), LOUD, level, called, job)
 
 
 class Room:
-    """Ears with the real threading habits; notices when two threads read at the same time."""
-    level_of, is_stop, NAME_RE = staticmethod(E.Ears.level_of), E.Ears.is_stop, E.Ears.NAME_RE
+    """Ears without sound: script = what he says, each a text or (when it is time, text). Notices two threads that read at once."""
+    strip_name, NAME_RE, FAR = E.Ears.strip_name, E.Ears.NAME_RE, E.Ears.FAR
 
     def __init__(self, rnd=None):
         self.rnd, self.one, self.torn, self.on_flush = rnd, threading.Lock(), 0, None
-        self.mic_ok, self.ref_level, self.last_pcm, self._keep, self._holding = True, 1000.0, None, False, False
+        self.script, self.wakes, self.shown, self.levels, self.closed = [], [], [], [], False
+        self.mic_ok, self.halt = True, threading.Event()
 
     def luck(self, p): return self.rnd is not None and self.rnd.random() < p
+    def _ref(self): return 1000.0
+    def heard_him(self, level): self.levels.append(level)
+    def show(self, said, words): self.shown.append(words)
+    def beep(self): pass
+    def close(self): self.closed = True
 
     def read(self):
         if not self.one.acquire(blocking=False):
@@ -120,38 +111,54 @@ class Room:
         if self.on_flush:
             self.on_flush()
 
-    def beep(self): pass
-    def close(self): pass
-
-    def some(self, n):
-        for _ in range(n):
-            self.read()
-
     def wait_wake(self, _):
+        if self.wakes:
+            w = self.wakes.pop(0)
+            if isinstance(w, Exception):
+                raise w
+            return w
         if self.luck(0.03):
-            self.some(8)
-            return self.rnd.choice(["", "תפתח משהו", "עצור", E.voice_id.DENIED])
+            return self.rnd.choice(["", E.voice_id.DENIED])
 
-    def listen(self, timeout=6.0):
-        self.last_pcm = None
-        self.some(self.rnd.randint(1, 15) if self.rnd else 15)
-        if self.luck(0.5):
-            self.last_pcm = LOUD
-            return self.rnd.choice(["בקשה בקול", "סיגי עוד משהו", "הבא", "תודה", None])
-
-    def follow_work(self, done, on_text):
-        while not done.is_set():
+    def sentence(self, alive):
+        while alive() and not self.halt.is_set():
             self.read()
-            if self.luck(0.01):
-                on_text(self.rnd.choice(["עצור", "לא, השני", "סיגי ועוד משהו"]))
+            if self.luck(0.03):
+                return said(self.rnd.choice(["בקשה בקול", "סיגי עוד משהו", "לא, השני", "עצור", "רגע", "תמשיך", "כן", "תודה", None]),
+                            self.rnd.choice([100.0, 1000.0]))
+            if self.script:
+                when, x = self.script[0] if isinstance(self.script[0], tuple) else (None, self.script[0])
+                if not when or when():
+                    self.script.pop(0)
+                    return x if isinstance(x, E.Sentence) else said(x)
+        return None
 
-    def follow_talk(self, done, stop, on_stop=None):
-        while not done.is_set():
-            self.read()
-            if self.luck(0.01):
-                stop()
-                return True
-        return False
+
+def run(app):
+    """The three threads of the real program; returns what ends the one that reads the microphone."""
+    over = threading.Event()
+
+    def listen():
+        while not over.is_set():
+            try:
+                app.listen_once()
+            except Exception as e:
+                app.faults.append(e)
+                if app.ears:
+                    app.drop_ears()
+    app.faults = []
+    t = [aside(f) for f in (listen, app.follow, app.work)][0]
+
+    def end():
+        over.set()
+        app.stop()
+        t.join(5)
+        assert not t.is_alive()
+    return end
+
+
+def answers(app):
+    return [c[2] for c in app.page.calls if c[0] == "say"]
 
 
 @pytest.fixture
@@ -163,84 +170,58 @@ def lab(monkeypatch, tmp_path):
     monkeypatch.setattr(A.apps, "instant", lambda t: (lambda: "הגברתי.") if t == "תגביר" else None)
     monkeypatch.setattr(B.Spend, "FILE", tmp_path / "spend.json")
     monkeypatch.setattr(B, "SPEND", B.Spend())
-    monkeypatch.setattr(V, "log", types.SimpleNamespace(warning=print, exception=print, debug=print))
+    monkeypatch.setattr(A, "overlay", Quiet())
     for name in ("apps", "overlay", "ui"):
         monkeypatch.setattr(B, name, Quiet())
     pic = {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "AAAA"}}
     monkeypatch.setattr(B, "screen", types.SimpleNamespace(held=False, picture=lambda *a: dict(pic), settle=lambda: None,
                                                            at=lambda c: c, act=lambda *a: "OK"))
-    CFG.update(DEFAULTS, anthropic_api_key="sk-test", follow_up_seconds=1.0)
+    CFG.update(DEFAULTS, anthropic_api_key="sk-test", session_seconds=1.0)
+    monkeypatch.setattr(A, "reading", lambda t: 0.0)
     app = A.Assistant()
-    app.brain, app.speaker, app.claude, app.page = B.Brain(), Voice(), Claude(), page
+    app.claude, app.page = Claude(), page
+    app.load_brain()
     app.brain._client = lambda: app.claude
-    app.thread = threading.current_thread()
     app.use_ears(Room())
-    app.phase = "idle"
+    app.starting = False
+    end = run(app)
     yield app
+    end()
     B.STOP.set()
     CFG.update(DEFAULTS)
 
 
 # ------------------------------------------------------------------ the worst moment
 def test_stop_just_before_the_brain_starts(lab):
-    lab.ears.on_flush = lambda: lab.phase == "working" and lab.stop()
+    real = lab.do
+    lab.do = lambda task: (lab.stop(), real(task))[1]
     lab.typed("תמחק הכול")
-    lab.turn()
-    assert lab.claude.asked == [] and lab.speaker.heard == []
-
-
-@pytest.mark.parametrize("what", ["stop", "typed"])
-def test_stop_or_typing_just_before_he_speaks(lab, what):
-    lab.speaker.length = 2.0
-    act = lab.stop if what == "stop" else lambda: lab.text_q.empty() and lab.typed("משהו אחר")
-    lab.ears.on_flush = lambda: lab.phase == "speaking" and act()
-    lab.typed("שאלה")
-    lab.turn()
-    assert lab.speaker.heard == [] and lab.text_q.qsize() == (what == "typed")
+    assert until(lambda: lab.stopped.is_set() and not lab.working)
+    assert lab.claude.asked == [] and answers(lab) == []
 
 
 def test_stop_drops_what_was_waiting(lab):
-    lab.phase = "speaking"
-    lab.typed("עוד בקשה")
-    lab.called.set()
+    lab.claude.plan = lambda t: [("wait", 5.0)]
+    for t in ("אחת", "תפתח שתיים", "תפתח שלוש"):
+        lab.typed(t)
+    assert until(lambda: lab.claude.asked)
     lab.stop()
-    assert lab.text_q.empty() and not lab.called.is_set()
+    assert until(lambda: not lab.working, 0.5) and not lab.tasks and not lab.brain.steer
+    time.sleep(0.05)
+    assert len(lab.claude.asked) == 1
 
 
-def test_words_of_an_old_task_do_not_start_later(lab):
-    lab.heard_working("לא, השני")                  # written down only after that task was over
-    lab.typed("בקשה חדשה")
-    lab.turn()
-    assert lab.claude.asked == ["בקשה חדשה"]
-
-
-@pytest.mark.parametrize("what", ["typed", "call"])
-def test_typing_or_hotkey_just_before_he_listens_again(lab, what):
-    said, heard = [], []
-
-    class Slow(Room):
-        def listen(self, timeout=6.0):
-            heard.append(timeout)
-            return super().listen(timeout)
-
-        @property
-        def ref_level(self):                      # the loop looks at it between its last check and listening
-            if lab.phase == "idle" and lab.claude.asked and not said:
-                said.append(1)
-                lab.typed("חדש") if what == "typed" else lab.call()
-            return 1000.0
-
-        @ref_level.setter
-        def ref_level(self, v): pass
-    lab.use_ears(Slow())
-    lab.converse("שאלה", False)
-    assert said and heard[:1] == ([] if what == "typed" else [A.FIRST])
-
-
-def test_stop_while_the_sentence_after_the_name_is_recorded(lab):
-    lab.ears._holding = True
+def test_a_sentence_on_its_way_does_not_start_after_a_stop(lab):
+    late = E.Sentence(1, time.monotonic(), LOUD, 1000.0, False, Future())
+    real = lab.ears.strip_name
+    lab.ears.strip_name = lambda *a: (lab.stop(), real(*a))[1]        # stopped while this sentence is looked at
+    lab.ears.script = [late]
     lab.call()
-    assert lab.cancel.is_set() and not lab.called.is_set()
+    assert until(lambda: lab.said)
+    late.job.set_result(("תמחק הכול", ()))
+    assert until(lambda: not lab.said and not lab.live)
+    time.sleep(0.05)
+    assert lab.claude.asked == [] and not lab.tasks
 
 
 def test_a_question_that_was_stopped_cannot_be_approved(lab):
@@ -270,16 +251,14 @@ def test_reading_thread_always_reports(lab, monkeypatch):
 
 def test_learning_that_took_too_long_ends(lab):
     go = threading.Event()
-    t = aside(lambda: until(lambda: not lab.jobs.empty()) and lab.run_job())
     seen = []
 
     def slow():
-        seen.append(lab.cancel.wait(3))
+        seen.append(lab.over.wait(3))
         go.set()
     with pytest.raises(TimeoutError):
         lab.in_loop(slow, 0.2)
-    t.join(4)
-    assert seen == [True]
+    assert until(lambda: seen == [True])
 
 
 def test_quit_even_when_something_is_stuck(lab, monkeypatch):
@@ -312,21 +291,6 @@ def test_a_stuck_sound_driver_does_not_hold_the_loop(monkeypatch):
     assert until(lambda: not stream.open)         # and once it does, the microphone is let go
 
 
-def test_words_written_down_too_late_are_dropped(monkeypatch):
-    ears, chunk, got = E.Ears.__new__(E.Ears), np.zeros(E.CHUNK, np.int16), []
-    ears._judge, ears.last_rms = E.ThreadPoolExecutor(1), 0
-    talk, done, gate = iter([1.0] * 5), threading.Event(), threading.Event()
-    ears.read, ears.speech_prob, ears.level_of, ears._ref = lambda: (time.sleep(0.002), chunk)[1], lambda c: next(talk, 0.0), lambda a: 1, lambda: 1
-    ears._wake_text = lambda pcm: gate.wait(8) and "עצור"
-    t = aside(ears.follow_work, done, got.append)
-    time.sleep(0.1)
-    done.set()
-    t.join(6)
-    gate.set()
-    ears._judge.shutdown(wait=True)
-    assert not t.is_alive() and got == []
-
-
 def test_the_last_shape_wins(monkeypatch):
     page, seen = U.UI(), []
     monkeypatch.setattr(U, "OS", "Windows")
@@ -342,64 +306,52 @@ def test_the_last_shape_wins(monkeypatch):
 
 # ------------------------------------------------------------------ everything at once
 @pytest.mark.parametrize("seed", [1, 2])
-def test_hundreds_of_random_turns(lab, monkeypatch, seed):
-    rnd, rooms, turns, api = random.Random(seed), [], [0], A.Api(lab)
+def test_a_wild_conversation(lab, monkeypatch, seed):
+    rnd, rooms, api = random.Random(seed), [], A.Api(lab)
+    broken, faults = [], []
     monkeypatch.setattr(A.voice_id, "enroll", lambda clips: (True, ""))
     monkeypatch.setattr(threading, "excepthook", lambda a: broken.append(a))
     monkeypatch.setattr(A.log, "exception", lambda *a: faults.append(sys.exc_info()[1]))
-    broken, faults = [], []
 
     def ears():
         rooms.append(Room(random.Random(rnd.random())))
         return rooms[-1]
-    ears.is_stop, ears.NAME_RE = E.Ears.is_stop, E.Ears.NAME_RE
+    ears.is_stop, ears.FAR = E.Ears.is_stop, E.Ears.FAR
     monkeypatch.setattr(A, "Ears", ears)
-    lab.ears, lab._ears_wait = None, 0.001
+    lab._later = lambda: None
+    lab.ears = None
     lab.claude.plan = lambda t: rnd.choice([
         [("x", "תשובה קצרה")], [("x", "OK")], [("x", "IGNORE")], [("boom", "x")], [("wait", 0.02), ("x", "זה לקח זמן")],
         [("open_app", {"name": "chrome"}), ("wait", 0.01)], [("draw_on_screen", {"kind": "circle", "x": 5, "y": 5}), ("x", "כאן")],
         [("power", {"action": "sleep"})]])
-    over = threading.Event()
-
-    def loop():
-        lab.thread = threading.current_thread()
-        while not over.is_set():
-            lab.safe_turn()
-            turns[0] += 1
-            lab._ears_wait = min(lab._ears_wait, 0.002)
-    real_sleep = time.sleep
-    monkeypatch.setattr(A.time, "sleep", lambda s: real_sleep(min(s, 0.005)))
-    runner = aside(loop)
     acts = [lambda: lab.typed("בקשה"), lambda: lab.typed("בקשה"), lambda: lab.typed("עצור"), lambda: lab.typed("תגביר"), lab.call, lab.call,
-            lab.stop, lambda: lab.typed("כן"), api.get_settings, lambda: api.save_settings({"speak": rnd.random() < 0.8}),
-            lambda: api.save_settings({"anthropic_api_key": "sk-test"}), lambda: api.test_voice("he-IL-HilaNeural"), api.enroll_voice]
+            lab.stop, lambda: lab.typed("כן"), lambda: lab.typed("רגע"), lambda: lab.typed("לא, השני"), api.get_settings,
+            lambda: api.save_settings({"daily_cap": 2}), lambda: api.save_settings({"anthropic_api_key": "sk-test"}), api.enroll_voice]
     try:
-        faulthandler.dump_traceback_later(20, exit=False)
-        n = 0
-        end = time.monotonic() + 7       # (a busy build server gets fewer turns, not a failure)
-        while turns[0] < 110 and time.monotonic() < end:
+        faulthandler.dump_traceback_later(25, exit=False)
+        n, end = 0, time.monotonic() + 7          # (a busy build server gets fewer rounds, not a failure)
+        while n < 300 and time.monotonic() < end:
             n += 1
             helpers = [aside(rnd.choice(acts)) for _ in range(rnd.randint(1, 4))]
-            real_sleep(rnd.random() * 0.02)
+            time.sleep(rnd.random() * 0.02)
             if n % 15:
                 continue
             for h in helpers:
-                h.join(10)
+                h.join(12)
                 assert not h.is_alive(), "a page call or the hotkey is stuck"
             lab.stop()                            # after a stop a new request must always get through, and soon
             text = f"בדיקה {n}"
-            real_sleep(0.02)
-            for _ in range(3):                    # (a spoken "עצור" or a barge-in may still end one of them)
+            time.sleep(0.02)
+            for _ in range(3):                    # (a spoken "עצור" may still end one of them)
                 lab.typed(text)
-                if until(lambda: text in lab.claude.asked, 3):
+                if until(lambda: text in str(lab.claude.asked) or text in str(lab.brain.history), 3):
                     break
-            assert text in lab.claude.asked, f"stuck: {lab.phase}"
-        assert turns[0] >= 30 and runner.is_alive()
+            else:
+                raise AssertionError(f"stuck: live {lab.live} working {lab.working} paused {lab.brain.paused.is_set()}")
+        assert n >= 30 and len(lab.claude.asked) >= 15
         assert not broken and sum(r.torn for r in rooms) == 0
-        assert {type(e) for e in faults} <= {OSError}, faults
+        assert {type(e) for e in faults + lab.faults} <= {OSError}, faults
+        lab.stop()
+        assert until(lambda: not lab.working and not lab.live)
     finally:
         faulthandler.cancel_dump_traceback_later()
-        over.set()
-        lab.typed("סוף")
-        runner.join(5)
-        monkeypatch.undo()

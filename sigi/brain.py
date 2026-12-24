@@ -318,7 +318,11 @@ class Brain:
         self.client = self.key = self.model = None
         self.client_lock, self.task, self.steer_lock = threading.Lock(), threading.Lock(), threading.Lock()
         self.consent = Consent()
-        self.steer = []
+        self.steer = []                 # what he said since the last request; goes along with the next one
+        self.urgent = False             # it changes the plan: the answer that is being written is cut
+        self.paused = threading.Event() # "רגע": nothing is done until he goes on
+        self.heard = ("", ())           # set before ask(): called | overheard | typed; other guesses of the recognition
+        self.on_answer = lambda text: None      # an answer in the middle, while he goes on with what was added
         self.busy = False
         self.error = ""                 # kind of the last failure ("" = fine), a key of SAY
         self.ignored = False            # the last words were not meant for Sigi
@@ -354,13 +358,34 @@ class Brain:
         self.marks, self.click_next = [], False
         _quietly(overlay.clear)
 
-    def correct(self, text):
-        """What he said while Sigi works. False if nothing is running any more - then it is a new request."""
+    def correct(self, text, now=True, alternatives=()):
+        """What he said while Sigi works. now: it changes what is being done, so the plan is cut at once; otherwise it is one
+        more task, and Claude reads it with the next request and does it after this one (or together, or before: it sees all).
+        False if nothing is running any more - then it is a new request."""
         with self.steer_lock:
             if not self.busy or STOP.is_set():
                 return False
-            self.steer.append(text)
+            others = [t for t in alternatives if t != text][:3]
+            self.steer.append(text + (f" [אולי נשמע: {' | '.join(others)}]" if others else ""))
+            if now:
+                self.urgent = True
+                self.paused.clear()
             return True
+
+    def pause(self):
+        """He said "רגע": the action that runs is finished, and no other one starts. False if nothing is running."""
+        with self.steer_lock:
+            if not self.busy or STOP.is_set():
+                return False
+            self.paused.set()
+            return True
+
+    def resume(self):
+        self.paused.clear()
+
+    def _hold(self):
+        while self.paused.is_set() and not (STOP.is_set() or self.urgent):
+            STOP.wait(TICK)
 
     def warm(self):
         """Call early (start-up, wake word): loads the library and opens the connection, so the first answer is fast. Free."""
@@ -464,7 +489,7 @@ class Brain:
         client, t, q, cut = self._client(), Turn(), queue.Queue(), threading.Event()
         threading.Thread(target=self._read, args=(client, self._request(), q, cut), daemon=True).start()
         try:
-            while not (STOP.is_set() or self.steer or t.question):       # a correction cancels the rest of the plan
+            while not (STOP.is_set() or self.urgent or t.question):      # a correction cancels the rest of the plan
                 try:
                     kind, val = q.get(timeout=TICK)
                 except queue.Empty:
@@ -476,6 +501,9 @@ class Brain:
                     t.error = val
                     break
                 b, ok = val
+                self._hold()
+                if self.urgent or STOP.is_set():
+                    break
                 if b["type"] == "text" and not b["text"].strip():
                     continue
                 t.blocks.append(b)
@@ -541,7 +569,7 @@ class Brain:
     def _rest(self, a):
         """Waiting ends at once when he corrects something."""
         end = time.monotonic() + min(10.0, float(a.get("duration") or 1))
-        while (left := end - time.monotonic()) > 0 and not self.steer:
+        while (left := end - time.monotonic()) > 0 and not self.urgent:
             eyes.wait(min(TICK, left))
 
     @staticmethod
@@ -607,15 +635,19 @@ class Brain:
 
     def _take_steer(self):
         with self.steer_lock:
-            said, self.steer = self.steer, []
+            said, self.steer, self.urgent = self.steer, [], False
         return [_text("[תוך כדי] " + s) for s in said]
+
+    def _idle(self):
+        self.steer, self.urgent, self.busy = [], False, False
+        self.paused.clear()
 
     def _finish(self):
         """True when the task may end: from here on, new words are a new request."""
         with self.steer_lock:
             if self.steer and not STOP.is_set():
                 return False
-            self.steer, self.busy = [], False
+            self._idle()
             return True
 
     def ask(self, text, off=None):
@@ -627,7 +659,8 @@ class Brain:
             if off and off():
                 return ""
             with self.steer_lock:
-                self.steer, self.busy = [], True
+                self._idle()
+                self.busy = True
             saved = None
             try:
                 before = self.marks, self.click_next
@@ -663,7 +696,7 @@ class Brain:
                 self.timer.daemon = True
                 self.timer.start()
                 with self.steer_lock:
-                    self.steer, self.busy = [], False
+                    self._idle()
                 if getattr(screen, "held", False):
                     _quietly(screen.release)
                 if STOP.is_set():
@@ -699,7 +732,8 @@ class Brain:
     def _loop(self, saved, before=((), False)):
         retried = repaired = drew = False
         plan, same = None, 0
-        for _ in range(MAX_STEPS):
+        steps = 0
+        while (steps := steps + 1) <= MAX_STEPS:
             t = self._turn()
             if t.error and not t.results:
                 kind, low = trouble(t.error), str(t.error).lower()
@@ -724,15 +758,19 @@ class Brain:
                 self.forget()
                 return t.text() or "בזה אני לא יכול לעזור."
             words = t.text()
-            if not t.results and not STOP.is_set() and not self.steer:
+            bare = re.sub(r"^\W*OK\b[\s.,!*:–-]*", "", words, flags=re.I)
+            if not t.results and not STOP.is_set() and not self.urgent:
                 if re.match(r"\W*IGNORE\b", words, re.I):
                     if not self.acted:
-                        self.history, self.ignored = saved, True       # leave no trace of other people's talk
-                        if before[0]:                                  # and he is still at the step it interrupted
+                        self.history = list(saved)                     # leave no trace of other people's talk
+                    if self._finish():
+                        self.ignored = not self.acted
+                        if self.ignored and before[0]:                 # and he is still at the step it interrupted
                             self.marks, self.click_next, self.guiding = list(before[0]), before[1], True
                             _quietly(overlay.draw, list(self.marks))
-                    self._finish()
-                    return ""
+                        return ""
+                    self._push("user", self._picture() + self._take_steer())         # but meanwhile he said something himself
+                    continue
                 if not words and t.reason == "max_tokens":
                     raise Trouble("error")
             if t.blocks:
@@ -744,7 +782,7 @@ class Brain:
             if t.question:
                 if self._finish():
                     return t.question
-                self.consent.pending = None                            # he corrected it meanwhile: that comes first
+                self.consent.pending = None                            # he said something meanwhile: that comes first
             if t.error:                                                # fell in the middle, after some actions ran
                 if retried or trouble(t.error) not in ("offline", "slow", "busy", "error"):
                     raise t.error
@@ -754,8 +792,11 @@ class Brain:
             drew = showed or (drew and not t.touched)
             if (not t.results or (showed and words and not t.error)) and self._finish():
                 self.guiding = drew
-                return re.sub(r"^\W*OK\b[\s.,!*:–-]*", "", words, flags=re.I)
-            extra = self._picture(settle=True, opening=t.opened and not t.failed) if t.touched and not t.looked else []     # he sees the result without asking: a round trip saved
+                return bare
+            if not t.results and bare and not self.urgent:             # this is answered; he sees it while the next thing is done
+                _quietly(self.on_answer, bare)
+            new = bool(t.blocks) and not t.results                     # done, and he already added something: a new look for it
+            extra = self._picture(settle=True, opening=t.opened and not t.failed) if new or t.touched and not t.looked else []     # he sees the result without asking: a round trip saved
             if STOP.is_set():
                 return self._stopped()
             if extra and t.results and not t.results[-1].get("is_error"):       # the API wants it inside the last result
@@ -767,7 +808,10 @@ class Brain:
             same = same + 1 if plan and plan == was else 0
             if same >= 2:
                 extra.append(_text("[המערכת: אותן פעולות כבר 3 פעמים ברצף. אם זה לא מתקדם, נסה דרך אחרת או אמור מה מפריע.]"))
-            extra += self._take_steer()
+            if t.question:
+                extra.append(_text("[המערכת: הוא עוד לא נשאל, כי בינתיים הוא אמר עוד משהו. אם זה עדיין נחוץ, בקש שוב אחרי זה.]"))
+            if said := self._take_steer():
+                extra, steps = extra + said, 0
             if extra or not t.results:
                 self._push("user", extra)
             self.history = slim(self.history, 12, 3)
