@@ -103,6 +103,7 @@ class FakeBrain:
             self.gate.set()
 
     def warm(self): pass
+    def look(self): pass
 
 
 class FakeVoice:

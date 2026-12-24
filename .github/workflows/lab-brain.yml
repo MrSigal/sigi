@@ -1,0 +1,20 @@
+name: lab-brain
+on: {push: {branches: [fix-brain]}}
+permissions: {contents: read}
+jobs:
+  t:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env: {PYTHONUTF8: "1"}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -q -r requirements.txt pytest
+      - shell: bash
+        run: |
+          git worktree add ../base 8a335d1
+          python -c "import ctypes;u=ctypes.windll.user32;print('SCREEN',u.GetSystemMetrics(0),u.GetSystemMetrics(1))"
+          for i in 1 2; do python lab/bench.py "$(cygpath -w ../base)" before || true; python lab/bench.py "$(pwd -W)" after || true; done
+      - run: python -m pytest -q tests/test_scenarios.py tests/test_brain.py tests/test_core.py tests/test_app.py tests/test_control.py

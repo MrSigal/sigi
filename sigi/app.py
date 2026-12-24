@@ -163,7 +163,7 @@ class Assistant:
             check()
             return read()
         ears.read, ears.check, ears.halt = interruptible, check, self.halt
-        ears.on_speech = self.warm                # before his sentence ends, so the first request finds an open connection
+        ears.on_speech = self.talks               # before his sentence ends, so the first request finds an open connection
         self.ears, self._ears_wait = ears, 5.0
 
     def drop_ears(self):
@@ -172,6 +172,12 @@ class Assistant:
         self._ears_wait = min(60.0, self._ears_wait * 2)
         with contextlib.suppress(Exception):
             ears.close()
+
+    def talks(self):
+        """He started a sentence: connection and picture are ready before it ends."""
+        self.warm()
+        if self.brain:
+            self.brain.look()
 
     def warm(self):
         """Open the connections while he is still talking."""
@@ -239,6 +245,8 @@ class Assistant:
             return ""
         if not self.brain:
             self.load_brain()
+        how = "overheard" if self.overheard else "called" if self.talking else "typed"
+        self.brain.heard = how, list(getattr(self.ears, "last_alternatives", None) or ())
         with self.beside("follow_work", self.heard_working):
             answer = self.brain.ask(text, self.stopped.is_set)
         if self.brain.error == "no_key":
