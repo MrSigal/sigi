@@ -1,0 +1,15 @@
+name: lab hearing
+on:
+  push:
+    branches: [fix-hearing]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: python .github/lab/probe.py
+        env: {PYTHONUTF8: "1"}
