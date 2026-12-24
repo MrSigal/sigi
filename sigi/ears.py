@@ -13,7 +13,7 @@ import numpy as np
 
 from sigi import apps, direct
 from sigi.core import CFG, HERE, OS, log
-from sigi.stt import Writer
+from sigi.stt import Writer, tidy
 from sigi.ui import ui
 from sigi.voiceid import voice_id
 
@@ -443,7 +443,7 @@ class Ears:
 
     def _named(self, pcm):
         """Did the model on this PC hear the call in it?"""
-        return any(self.CALL_RE.search(t) for t, _ in self.writer.heard(pcm))
+        return any(self.CALL_RE.search(tidy(t)) for t, _ in self.writer.heard(pcm))
 
     def strip_name(self, text, called=False):
         """The words after the name; the text itself when there is no name in it."""

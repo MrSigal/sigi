@@ -190,3 +190,9 @@ def test_download_goes_on_and_is_checked(tmp_path, monkeypatch):
         fresh.fetch(tmp_path, src)
     assert not list(tmp_path.glob("*.part"))                                   # a wrong file is thrown away
     web.shutdown()
+
+
+def test_his_name_and_the_dictation_orders_are_put_right():
+    assert stt.tidy("היי סיגאי, תפתח מחשבון.") == "היי סיגי, תפתח מחשבון"
+    assert stt.tidy("תתחיל להקלים") == "תתחיל להקליד" and stt.tidy("סיימתי לאקלים") == "סיימתי להקליד"
+    assert stt.tidy("סיגאית יפה") == "סיגאית יפה"

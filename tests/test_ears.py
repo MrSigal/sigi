@@ -386,6 +386,25 @@ def test_other_guesses_belong_to_their_sentence(lab):
     assert all(f"guess {n}" in j.result(5)[1] for n, j in zip((2, 4, 6), jobs))
 
 
+def test_a_faint_call_is_found_by_its_words_on_this_pc(lab):
+    e, asked = lab.ears, []
+    e._score = lambda c: 0.3
+    e._ask = lambda pcm: asked.append(pcm) or []
+    chunk = np.full(1280, 900, np.int16)
+
+    def listen(words):
+        e.flush()
+        e.writer.heard = lambda pcm: [(words, 0.9)]
+        for _ in range(40):
+            if (r := e.wait_wake(chunk)) is not None:
+                return r
+            time.sleep(0.005)
+    assert listen("היי סיגאי, תפתח מחשבון") is None      # without the model a faint call stays unheard
+    e.writer.model = object()
+    assert listen("היי סיגאי, תפתח מחשבון") == "" and e._begin
+    assert listen("היי סיון, מה שלומך") is None and not asked
+
+
 # ---------------------------------------------------------------- the microphone
 def test_unplug_and_replug(lab):
     e = lab.ears

@@ -25,7 +25,7 @@ def spy(p): n[0]+=1; return named(p)
 e._named=spy; ask=e._ask
 def spy2(p): n[1]+=1; return ask(p)
 e._ask=spy2
-for on in (True,False):
+for on in (True,):
     e.writer.model=model if on else None; ok=[0,0]; bad=0; n[:]=0,0; miss=[]
     for (k,v),x in S.items():
         for ph,loud in ((0,1),(400,.4),(850,1.5)):
