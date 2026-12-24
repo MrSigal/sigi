@@ -170,9 +170,11 @@ def unprotect_secret(value):
 
 # ---------------------------------------------------------------- settings
 MODELS = ("claude-haiku-5-5", "claude-sonnet-5-6")
+SETTINGS_VERSION = 2                # 1.0 wrote none. 2: the clever model became the default
 DEFAULTS = {
+    "settings_version": SETTINGS_VERSION,
     "anthropic_api_key": "",
-    "model": MODELS[0],
+    "model": MODELS[1],
     "daily_cap": 1.0,               # USD per day
     "wake_threshold": 0.6,          # lower = wakes more easily
     "hotkey": "ctrl+alt+space",     # "" = off
@@ -192,6 +194,8 @@ _blob = ("", "")                    # (plain key, its encrypted form on disk)
 def clean_value(name, value):
     """The value in its right type and range, or None if it makes no sense for this setting."""
     default = DEFAULTS.get(name)
+    if name == "settings_version":
+        return default
     if name in _CHOICES:
         return value if value in _CHOICES[name] else None
     if name in _RANGES:
@@ -222,6 +226,13 @@ def clean_config(data):
         return {}
     pairs = ((k, clean_value(k, data[k])) for k in DEFAULTS if k in data)
     return {k: v for k, v in pairs if v is not None}
+
+
+def _migrate(data):
+    """Once for a file of Sigi 1.0, where "model" was only the old default. What he picks later stays."""
+    was = data.get("settings_version")
+    if not isinstance(was, int) or was < 2:
+        data.pop("model", None)
 
 
 def _read_json(path):
@@ -274,6 +285,7 @@ def load_config():
             log.error("settings can't be read now, using defaults: %s", type(e).__name__)
             data, keep_file = data or {}, True
         _open_key(data)
+        _migrate(data)
         _fill({**DEFAULTS, **clean_config(data)})
         if not keep_file:
             save_config()

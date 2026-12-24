@@ -188,3 +188,13 @@ def test_import_is_light():
     env = {**os.environ, "SIGI_DATA_DIR": os.environ.get("PYTEST_TMP", "/tmp/sigi-import-test")}
     out = subprocess.run([sys.executable, "-c", code], cwd=SOURCE.parent.parent, env=env, capture_output=True, text=True)
     assert out.stdout.strip() == "[]", out.stderr
+
+
+def test_the_clever_model_becomes_the_default_once(start, tmp_path):
+    put(tmp_path, "sigi.json", {"model": "claude-haiku-5-5", "daily_cap": 3, "only_my_voice": True})      # as 1.0 saved it
+    core = start()
+    assert core.CFG["model"] == "claude-sonnet-5-6" == disk(tmp_path)["model"]
+    assert core.CFG["daily_cap"] == 3 and core.CFG["only_my_voice"] is True
+    core.CFG["model"] = "claude-haiku-5-5"               # he chose the quick one himself
+    core.save_config()
+    assert start().CFG["model"] == "claude-haiku-5-5" and start().CFG["model"] == "claude-haiku-5-5"

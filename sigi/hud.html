@@ -541,7 +541,7 @@ async function save(n, part){
 function show(){
   $('#swap').hidden = !cfg.has_key; $('#keyHint').hidden = !cfg.has_key; $('#keyEdit').hidden = !!cfg.has_key;
   $$('[data-pick]').forEach(g => [...g.children].forEach(b => { const on = cfg[g.dataset.pick] === b.dataset.v; b.setAttribute('aria-checked', on); b.tabIndex = on ? 0 : -1; }));
-  $('#modelHint').textContent = cfg.model === 'claude-sonnet-5-6' ? 'מבין טוב יותר, אבל איטי ויקר יותר.' : 'הכי מהיר והכי זול.';
+  $('#modelHint').textContent = cfg.model === 'claude-sonnet-5-6' ? 'מבין ומדייק יותר, אבל קצת איטי ועולה בערך פי 20 ממהיר.' : 'הכי מהיר והכי זול, אבל מבין פחות.';
   const cap = +cfg.daily_cap || 1, spent = +cfg.spent_today || 0;
   $('#cap').textContent = money(cap); $('#less').disabled = cap <= CAPS[0]; $('#moreCap').disabled = cap >= CAPS[CAPS.length - 1];
   $('#spentBar').style.width = Math.min(100, spent / cap * 100) + '%';

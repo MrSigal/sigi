@@ -64,6 +64,7 @@ class Assistant:
         self.ears = self.brain = self.hotkey = None
         self.starting, self.learning = True, False
         self.live = False                         # a session is open: everything he says is for Sigi
+        self.fresh = False                        # its first sentence is still to come: that one is surely for Sigi
         self.working = False                      # work() has something to do
         self.last = 0.0                           # when something was last said, done or read: the quiet is counted from here
         self.asked = 0.0                          # since when a question of Sigi is on the screen (0 = none)
@@ -156,7 +157,7 @@ class Assistant:
 
     def use_ears(self, ears):
         ears.halt = self.over
-        ears.on_speech = self.warm                # before his sentence ends, so the first request finds an open connection
+        ears.on_speech = self.talks               # before his sentence ends, so the first request finds an open connection
         self.ears, self._ears_wait = ears, 5.0
 
     def drop_ears(self):
@@ -168,6 +169,12 @@ class Assistant:
     def _later(self):
         self._ears_at = time.monotonic() + self._ears_wait
         self._ears_wait = min(60.0, self._ears_wait * 2)
+
+    def talks(self):
+        """He started a sentence: connection and picture are ready before it ends."""
+        self.warm()
+        if self.brain:
+            self.brain.look()
 
     def warm(self):
         """Open the connection while he is still talking."""
@@ -217,7 +224,7 @@ class Assistant:
             ui.toast("לא מוצא מיקרופון. אפשר לכתוב לי.", "warn")
             ui.write()
             return
-        self.last, self.bye, self.live = time.monotonic(), False, True
+        self.last, self.bye, self.fresh, self.live = time.monotonic(), False, True, True
         ui.js("conversation", True)
         self.settle()
         self.warm()
@@ -314,7 +321,9 @@ class Assistant:
         if drops != self.drops:
             return
         ears.show(said, words)
-        self.route(words, others, "called" if said.called or words != text.strip(" ,.!?") else "overheard", said.at)
+        how = "called" if self.fresh or Ears.NAME_RE.search(text) else "overheard"
+        self.fresh = False
+        self.route(words, others, how, said.at)
 
     def his(self, said, text, ref):
         """Cheap checks on this PC; the brain decides about the rest (IGNORE)."""

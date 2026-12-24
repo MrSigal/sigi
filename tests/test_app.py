@@ -55,6 +55,7 @@ class FakeBrain:
             self.gate.set()
 
     def warm(self): pass
+    def look(self): pass
 
 
 @pytest.fixture
@@ -217,7 +218,7 @@ def test_error_in_one_task_does_not_end_the_loop(app, ui):
 def test_broken_ears_are_replaced(app, monkeypatch):
     old, new = app.ears, Room()
     new.wakes, new.script = [""], ["אני כאן"]
-    monkeypatch.setattr(A, "Ears", type("New", (), {"__new__": lambda c: new, "is_stop": Ears.is_stop, "FAR": Ears.FAR}))
+    monkeypatch.setattr(A, "Ears", type("New", (), {"__new__": lambda c: new, "is_stop": Ears.is_stop, "FAR": Ears.FAR, "NAME_RE": Ears.NAME_RE}))
     app._ears_wait = 0.01
     old.wakes = [OSError("gone")]
     assert until(lambda: app.brain.asked == ["אני כאן"]) and old.closed and app.ears is new

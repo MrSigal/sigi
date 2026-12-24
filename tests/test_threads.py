@@ -316,7 +316,7 @@ def test_a_wild_conversation(lab, monkeypatch, seed):
     def ears():
         rooms.append(Room(random.Random(rnd.random())))
         return rooms[-1]
-    ears.is_stop, ears.FAR = E.Ears.is_stop, E.Ears.FAR
+    ears.is_stop, ears.FAR, ears.NAME_RE = E.Ears.is_stop, E.Ears.FAR, E.Ears.NAME_RE
     monkeypatch.setattr(A, "Ears", ears)
     lab._later = lambda: None
     lab.ears = None

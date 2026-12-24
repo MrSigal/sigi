@@ -24,7 +24,7 @@ class FakeScreen:
     def picture(self, img=None):
         return dict(PIC)
 
-    def settle(self):
+    def settle(self, *a):
         return None
 
     def at(self, c):
@@ -170,7 +170,7 @@ def test_does_a_batch_and_stays_silent(make):
     assert [d[0] for d in B.screen.did] == ["left_click", "type", "key"]
     first, second = s.requests
     assert [c["type"] for c in first["messages"][0]["content"]] == ["text", "image"]
-    assert first["output_config"] == {"effort": "low"} and first["model"] == "claude-haiku-5-5"
+    assert first["output_config"] == {"effort": "medium"} and first["model"] == "claude-haiku-5-5"
     assert first["tools"] == second["tools"] and first["system"] == second["system"]
     last = second["messages"][-1]["content"][-1]
     assert last["cache_control"] and last["content"][-1]["type"] == "image"      # the fresh picture comes by itself
