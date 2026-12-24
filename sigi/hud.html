@@ -20,21 +20,24 @@ button{cursor:pointer}
 
 /* ---------- the glass box ---------- */
 #behind,#lens{position:absolute;top:0;left:0;width:720px;height:260px;pointer-events:none}
-.glass{--g:#10161d;--gsoft:rgba(16,22,29,.72);position:absolute;top:12px;left:260px;width:200px;height:64px;overflow:hidden;opacity:0;cursor:default;color:var(--g);transition:color .25s}
-.dark .glass{--g:#fff;--gsoft:rgba(255,255,255,.82)}
-/* without WebGL the same glass is made by CSS */
-.css .glass{border-radius:32px;background:rgba(255,255,255,.62);backdrop-filter:blur(20px) saturate(1.7);
-  box-shadow:inset 0 1px 1px rgba(255,255,255,.9),inset 0 0 0 1px rgba(255,255,255,.4),0 0 0 1px rgba(12,18,30,.08),0 8px 22px rgba(12,18,30,.2)}
-.css.dark .glass{background:rgba(16,21,29,.62);box-shadow:inset 0 1px 1px rgba(255,255,255,.5),inset 0 0 0 1px rgba(255,255,255,.16),0 8px 22px rgba(0,0,0,.35)}
+.glass{--g:#0a1118;--gsoft:rgba(10,17,24,.8);--halo:0 0 2px rgba(255,255,255,.95),0 0 6px rgba(255,255,255,.75),0 0 16px rgba(255,255,255,.7);
+  position:absolute;top:12px;left:260px;width:200px;height:64px;overflow:hidden;opacity:0;cursor:default;color:var(--g);text-shadow:var(--halo);transition:color .25s}
+/* over something dark only the words change, never the glass */
+.dark:not(.plain) .glass{--g:#fff;--gsoft:rgba(255,255,255,.88);--halo:0 1px 2px rgba(4,12,22,.75),0 0 7px rgba(4,12,22,.5),0 0 18px rgba(4,12,22,.45)}
+/* the window itself is see-through, the picture is only for the bent light at the rim */
+.clear{background:none}.clear #behind{display:none}
+/* without WebGL the same bubble is made by CSS */
+.css .glass{border-radius:32px;background:linear-gradient(rgba(255,255,255,.34),rgba(255,255,255,.14) 45%,rgba(255,255,255,.22));backdrop-filter:blur(5px) saturate(1.3);
+  box-shadow:inset 0 1.5px 1px rgba(255,255,255,.95),inset 0 0 0 1px rgba(255,255,255,.5),inset 0 0 14px rgba(255,255,255,.35),0 0 0 1px rgba(12,30,50,.12),0 7px 20px rgba(12,30,50,.18)}
 @property --a{syntax:"<angle>";inherits:false;initial-value:0deg}
 .css .glass::after{content:"";position:absolute;inset:0;border-radius:inherit;padding:2.5px;opacity:0;transition:opacity .4s;pointer-events:none;
   background:conic-gradient(from var(--a),transparent 62%,var(--sun) 97%,transparent);mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
 .css.busy .glass::after{opacity:1;animation:turn 3s linear infinite}
 @keyframes turn{to{--a:360deg}}
 
-/* a Windows that can't show what is behind: the whole window is one quiet pane */
-.plain{background:#f4f7f9}.plain.dark{background:#1a2128}
-.plain #lens,.plain #behind{display:none}
+/* neither see-through nor a picture: the whole window is one light pane */
+.plain{background:#f3f7fa}.plain #lens,.plain #behind{display:none}
+.css.clear .glass{background:linear-gradient(rgba(255,255,255,.42),rgba(255,255,255,.28) 45%,rgba(255,255,255,.34))}      /* nothing to blur there */
 .css.plain .glass{background:none;box-shadow:none;backdrop-filter:none}
 .css.plain .glass::after{position:fixed;border-radius:18px}
 
@@ -45,7 +48,7 @@ button{cursor:pointer}
 #words[dir=ltr] #meter{margin:0 0 0 8px}
 #words.short,.ghost.short{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #words span{transition:opacity .3s}
-#words span.draft{opacity:.7}
+#words span.draft{opacity:.86}
 #words span.new{animation:word .3s ease-out backwards}
 #words.wait,.ghost.wait{color:var(--gsoft)}
 #meter.late{animation:word .2s .12s ease-out backwards}
@@ -261,7 +264,7 @@ function call(name, ...args){
 }
 const tell = (name, ...args) => call(name, ...args).catch(e => console.warn(name, e));
 
-/* ---------- the glass: the picture behind the window, bent at the edges and blurred in the middle ---------- */
+/* ---------- the glass: the picture behind the window, bent at the rim; the middle is clear ---------- */
 const WIDE = 720, TALL = 260, TOP = 12, FULL = 620, SMALL = 220, PAD = 40;
 const lens = (() => {
   const cv = $('#lens'), gl = cv.getContext('webgl', {premultipliedAlpha: true, antialias: false});
@@ -271,7 +274,7 @@ const lens = (() => {
   try {
     gl.attachShader(pr, sh(gl.VERTEX_SHADER, 'attribute vec2 a;varying vec2 p;void main(){p=vec2((a.x+1.)*360.,(1.-a.y)*130.);gl_Position=vec4(a,0.,1.);}'));
     gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, `precision highp float;varying vec2 p;
-uniform vec4 box;uniform float rad,dark,show,busy,head,px;uniform sampler2D near,far;
+uniform vec4 box;uniform float rad,show,busy,head,px,pic;uniform vec2 text;uniform sampler2D near,far;
 float sd(vec2 q,vec2 b,float r){vec2 d=abs(q)-b+r;return length(max(d,0.))+min(max(d.x,d.y),0.)-r;}
 vec3 at(sampler2D t,vec2 q){return texture2D(t,clamp(q/vec2(720.,260.),.002,.998)).rgb;}
 /* where along the edge, clockwise from the top middle */
@@ -279,42 +282,43 @@ float along(vec2 q,vec2 a,float r,float Q){vec2 m=abs(q)-a;float u=m.x<=0.?abs(q
   return q.x>=0.?(q.y<0.?u:2.*Q-u):(q.y>=0.?2.*Q+u:4.*Q-u);}
 void main(){
   vec2 b=box.zw*.5,q=p-box.xy-b;float r=min(rad,min(b.x,b.y)),d=sd(q,b,r);
-  /* outside: a hairline and a soft shadow that ends before the window does */
-  float s=sd(q-vec2(0.,7.),b-4.,r),shade=mix(.24,.42,dark)*pow(clamp(1.-s/28.,0.,1.),2.6)+mix(.12,.3,dark)*(1.-smoothstep(0.,1.4,d));
-  /* none of it under the glass, or a half-faded glass looks dirty */
-  float in_=clamp(.5-d/px,0.,1.),cover=in_*show;shade*=smoothstep(0.,6.,p.y)*show*(1.-in_);
-  vec3 c=vec3(0.);
+  /* outside: a hairline and a soft shadow that ends before the window does; none of it under the glass */
+  float s=sd(q-vec2(0.,6.),b-4.,r),in_=clamp(.5-d/px,0.,1.),cover=in_*show;
+  float shade=(.2*pow(clamp(1.-s/28.,0.,1.),2.4)+.1*(1.-smoothstep(0.,1.6,d)))*smoothstep(0.,6.,p.y)*show*(1.-in_);
+  vec3 c=vec3(0.);float A=0.;
   if(cover>0.){
     vec2 n=normalize(vec2(sd(q+vec2(.5,0.),b,r)-sd(q-vec2(.5,0.),b,r),sd(q+vec2(0.,.5),b,r)-sd(q-vec2(0.,.5),b,r))+1e-5);
-    float deep=max(-d,0.),t=clamp(1.-deep/20.,0.,1.),bend=(1.-sqrt(max(1.-t*t,0.)))*40.;
-    vec3 e=vec3(at(near,p-n*bend*.92).r,at(near,p-n*bend).g,at(near,p-n*bend*1.09).b);
-    c=mix(at(far,p-n*bend*.6),e,t*t*.85);
-    float l=dot(c,vec3(.3,.59,.11));c=clamp(l+(c-l)*mix(1.8,2.1,dark),0.,1.);
-    /* whatever is behind, the words keep their contrast */
-    vec3 lt=mix(vec3(.985,.99,1.),c*.72+.28,.52)+.015*(1.-t),dk=c*.32+vec3(.05,.058,.072);
-    lt=mix(lt,mix(vec3(1.),c,.8),t*t*.7);dk=mix(dk,c*.6+.03,t*t*.6);
-    c=mix(lt,dk,dark);
-    vec2 L=normalize(vec2(-.42,-.9));float f=dot(n,L),rim=1.-smoothstep(0.,1.6,deep),up=pow(max(f,0.),1.6),lo=pow(max(-f,0.),2.5);
-    c+=rim*(up*mix(.75,.62,dark)+lo*mix(.5,.3,dark)+mix(.16,.1,dark));
-    c+=t*t*t*(up*mix(.16,.13,dark)+lo*mix(.12,.07,dark));
-    c-=(1.-dark)*(rim*.06+t*t*.05)*(1.-up)*(1.-lo*.6);
+    float deep=max(-d,0.),t=clamp(1.-deep/22.,0.,1.),bend=(1.-sqrt(max(1.-t*t,0.)))*46.;
+    /* the middle is clear; only around the words there is mist, so they can be read over anything */
+    float words=smoothstep(text.x-46.,text.x-4.,p.x)*(1.-smoothstep(text.y+4.,text.y+46.,p.x));
+    vec3 mist=at(far,p-n*bend*.5);float l=dot(mist,vec3(.3,.59,.11));
+    c=mix(vec3(1.),mist*.94+.06,pic);A=mix(.1+.14*words,.16+.68*words,pic);
+    /* the rim bends the light, each colour a little differently */
+    vec3 e=vec3(at(near,p-n*bend*.92).r,at(near,p-n*bend).g,at(near,p-n*bend*1.08).b)*.96+.04;
+    float R=smoothstep(.05,.6,t)*pic;c=mix(c,e,R);A=mix(A,1.,R);
+    /* light: added white, whatever is behind; a little more over something dark, so the bubble stays airy */
+    vec2 L=normalize(vec2(-.42,-.9));float f=dot(n,L),rim=1.-smoothstep(0.,1.7,deep),up=pow(max(f,0.),1.5),lo=pow(max(-f,0.),2.2);
+    float y=(q.y+b.y)/(2.*b.y),w=rim*(up*.85+lo*.6+.25)+t*t*(up*.3+lo*.3+.12)+.15*pow(1.-y,2.)+.07*pow(y,3.)+.07+.12*(1.-l)*pic;
+    w=clamp(w,0.,1.);A=A+w-A*w;c=mix(c,vec3(1.),w/max(A,.001));
+    /* and a cool line and shade along the edge, so it is a bubble on white too */
+    float cool=(1.-smoothstep(0.,1.2,abs(deep-1.9)))*.2*(1.-up*.6)+(t*t*.1+.05*y)*mix(1.,l,pic);
+    c=mix(c,vec3(.2,.42,.62),cool*(1.-rim));A=max(A,cool);
     if(busy>0.){
       vec2 a=b-r;float Q=a.x+a.y+r*1.5708,g=mod(head*4.*Q-along(q,a,r,Q),4.*Q);
       float I=exp(-g/120.)*smoothstep(0.,46.,g)*1.35;
       float line=1.-smoothstep(1.2,3.2,deep),glow=exp(-deep/8.);
-      vec3 sun=mix(vec3(.95,.58,.05),vec3(1.,.88,.62),dark);
-      c=mix(c,sun,clamp(I*busy*(line+glow*.42),0.,1.));
+      float sun=clamp(I*busy*(line+glow*.42),0.,1.);
+      A=max(A,sun);c=mix(c,vec3(1.,.72,.24),sun);
     }
   }
-  c=clamp(c,0.,1.);float al=cover+shade;
-  gl_FragColor=vec4(c*cover,al);
+  A=clamp(A,0.,1.)*cover;gl_FragColor=vec4(clamp(c,0.,1.)*A,A+shade);
 }`));
     gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw Error('link');
   } catch (e) { console.warn('glass', e); return null; }
   gl.useProgram(pr);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
   const a = gl.getAttribLocation(pr, 'a'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
-  const U = {}; for (const n of ['box', 'rad', 'dark', 'show', 'busy', 'head', 'px', 'near', 'far']) U[n] = gl.getUniformLocation(pr, n);
+  const U = {}; for (const n of ['box', 'rad', 'pic', 'show', 'busy', 'head', 'px', 'text', 'near', 'far']) U[n] = gl.getUniformLocation(pr, n);
   const layer = (unit, w, h, blur) => {
     const c = document.createElement('canvas'), x = c.getContext('2d'); c.width = w; c.height = h; x.fillStyle = '#dfe5ea'; x.fillRect(0, 0, w, h);
     const t = gl.createTexture(), up = () => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, c); };
@@ -323,17 +327,17 @@ void main(){
     /* drawn a little larger than the frame, so the blur has no pale border */
     return i => { x.filter = `blur(${blur}px)`; const m = blur * 2; x.drawImage(i, 0, 0, w, h); x.drawImage(i, -m * .1, -m * .1, w + m * .2, h + m * .2); up(); };
   };
-  const near = layer(0, 360, 130, 1.1), far = layer(1, 180, 65, 5);
+  const near = layer(0, 360, 130, .8), far = layer(1, 180, 65, 1.6);
   cv.addEventListener('webglcontextlost', () => { B.add('css'); lost = true; });
-  let lost = false, drawn = '';
+  let lost = false, drawn = '', pic = 0;
   return {
     get lost(){ return lost; },
-    look(img){ near(img); far(img); drawn = ''; },
+    look(img){ pic = img ? 1 : 0; if (img && !lost) { near(img); far(img); } drawn = ''; },
     draw(s){
       const k = window.devicePixelRatio || 1, key = k + JSON.stringify(s); if (lost || key === drawn) return; drawn = key;     // the voice alone moves only the dots
       const w = Math.round(WIDE * k), h = Math.round(TALL * k);
       if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; gl.viewport(0, 0, w, h); }
-      gl.uniform4f(U.box, s.x, s.y, s.w, s.h); gl.uniform1f(U.rad, 32); gl.uniform1f(U.dark, s.dark); gl.uniform1f(U.show, s.show);
+      gl.uniform4f(U.box, s.x, s.y, s.w, s.h); gl.uniform2f(U.text, s.from, s.to); gl.uniform1f(U.rad, 32); gl.uniform1f(U.pic, pic); gl.uniform1f(U.show, s.show);
       gl.uniform1f(U.busy, s.busy); gl.uniform1f(U.head, s.head); gl.uniform1f(U.px, 1 / k); gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
   };
@@ -342,8 +346,8 @@ if (!lens) { B.add('css'); $('#lens').remove(); }
 
 /* ---------- movement: every size follows its target softly; the loop sleeps when nothing moves ---------- */
 const glass = $('#glass');
-const now = {w: SMALL, h: 64, show: 0, dark: 0, busy: 0}, goal = {...now}, speed = {w: 0, h: 0, show: 0, dark: 0, busy: 0};
-const stiff = {w: 19, h: 21, show: 24, dark: 16, busy: 9};
+const now = {w: SMALL, h: 64, from: 600, to: 642, show: 0, busy: 0}, goal = {...now}, speed = {w: 0, h: 0, from: 0, to: 0, show: 0, busy: 0};
+const stiff = {w: 19, h: 21, from: 14, to: 14, show: 24, busy: 9};
 let head = 0, last = 0, frame = 0, loud = 0, heard = 0, beat = 0;
 const wake = () => { if (!frame) { last = performance.now(); frame = requestAnimationFrame(step); } };
 function step(t){
@@ -352,14 +356,14 @@ function step(t){
     if (calm.matches) { now[k] = goal[k]; speed[k] = 0; continue; }
     const f = stiff[k], x = now[k] - goal[k], e = Math.exp(-f * dt), v = (speed[k] + f * x) * dt;       // critically damped: no bounce
     now[k] = goal[k] + (x + v) * e; speed[k] = (speed[k] - f * v) * e;
-    if (Math.abs(now[k] - goal[k]) < (k === 'w' || k === 'h' ? .15 : .004) && Math.abs(speed[k]) < .5) { now[k] = goal[k]; speed[k] = 0; } else moving = true;
+    if (Math.abs(now[k] - goal[k]) < (k in {show: 1, busy: 1} ? .004 : .15) && Math.abs(speed[k]) < .5) { now[k] = goal[k]; speed[k] = 0; } else moving = true;
   }
   const w = now.w, left = (WIDE - w) / 2;
   glass.style.width = w + 'px'; glass.style.height = now.h + 'px'; glass.style.left = left + 'px'; glass.style.opacity = now.show;
   glass.style.borderRadius = '32px';
   $('#inner').style.opacity = Math.max(0, (w / FULL - .6) / .4);
   if (calm.matches) head = .06; else if (now.busy > 0 && now.show > 0) { head = (head + dt / 3.2) % 1; moving = true; }
-  if (lens) lens.draw({x: left, y: TOP, w, h: now.h, show: now.show, dark: now.dark, busy: now.busy * (calm.matches ? .7 : 1), head});
+  if (lens) lens.draw({x: left, y: TOP, w, h: now.h, from: now.from, to: now.to, show: now.show, busy: now.busy * (calm.matches ? .7 : 1), head});
   if (B.contains('listening') && meter.isConnected) {
     beat += dt; heard += (loud - heard) * (loud > heard ? .38 : .1); loud *= .9;
     [...meter.children].forEach((b, i) => b.style.transform = `scaleY(${Math.min(1, .16 + heard * [.5, .84, .62][i] * (.86 + .14 * Math.sin(beat * 9 + i * 1.9))).toFixed(3)})`);
@@ -376,9 +380,18 @@ function rest(){ if (goal.show && !B.contains('sheet-open')) setShape(B.contains
 
 /* ---------- opening, closing, height ---------- */
 let open = false, closing = 0, hold = 0, opening = 0;
+function textSpan(){
+  const range = document.createRange(), box = $('#inner').getBoundingClientRect(), all = [];
+  for (const e of [words, $('#sub')]) if (e.firstChild) { range.selectNodeContents(e); const r = range.getBoundingClientRect(); if (r.width) all.push(r); }
+  if (!all.length) return null;
+  const x = 670 - box.right;                                    // while the box still opens
+  return [Math.max(122, Math.min(...all.map(r => r.left)) + x), Math.min(642, Math.max(...all.map(r => r.right)) + x)];
+}
 function fit(){
   const typing = B.contains('typing');
   goal.h = 34 + (typing ? $('#cmd').offsetHeight : Math.min(120, words.offsetHeight) + $('#sub').offsetHeight);
+  /* where the words are, for the mist under them (the inner box is always at the same place) */
+  const at = typing ? [122, 642] : textSpan(); if (at) { [goal.from, goal.to] = at; if (!open) [now.from, now.to] = at; }
   if (open && !B.contains('sheet-open')) { const was = +shape.split(':')[1]; if (need() > was || !shape.startsWith(typing ? 'type' : 'strip')) setShape(typing ? 'type' : 'strip', Math.max(need(), shape.startsWith('sheet') ? 0 : was)); }
   wake();
 }
@@ -442,17 +455,22 @@ function readAlong(all){
 view.addEventListener('wheel', e => { clearInterval(reading); view.scrollTop += e.deltaY; view.classList.toggle('more', view.scrollTop > 2); }, {passive: true});
 
 /* ---------- called from Python ---------- */
-let state = 'idle', convo = false, doing = '', back = 0, newer = '';
+let looks = 0, state = 'idle', convo = false, doing = '', back = 0, newer = '';
 const busy = () => state === 'thinking' || state === 'working';
 const time = text => Math.min(14000, 2600 + String(text).length * 62);
 window.hud = {
-  /* data: a jpeg of the 720x260 part of the screen at any resolution, or null when this Windows can't show what is behind */
+  /* the window is see-through (proven): nothing of the page may cover what is behind it */
+  clear(on){ B.toggle('clear', !!on); },
+  /* data: a jpeg of the 720x260 part of the screen at any resolution, or null when there is no true picture; dark: what is behind the words */
   async behind(data, dark){
-    B.toggle('plain', !data); if (!data) { B.add('css'); B.toggle('dark', !!dark); return; } if (lens && !lens.lost) B.remove('css');
-    const i = new Image(); i.src = 'data:image/jpeg;base64,' + data; try { await i.decode(); } catch (e) { return; }
-    const c = $('#behind'); if (c.width !== i.width || c.height !== i.height) { c.width = i.width; c.height = i.height; }
-    c.getContext('2d').drawImage(i, 0, 0); if (lens) lens.look(i);
-    B.toggle('dark', !!dark); goal.dark = dark ? 1 : 0; if (!open) now.dark = goal.dark; wake();
+    const me = ++looks, plain = !data && !B.contains('clear');
+    if (data) {
+      const i = new Image(); i.src = 'data:image/jpeg;base64,' + data; try { await i.decode(); } catch (e) { return; }
+      if (me !== looks) return;
+      const c = $('#behind'); if (!B.contains('clear')) { if (c.width !== i.width || c.height !== i.height) { c.width = i.width; c.height = i.height; } c.getContext('2d').drawImage(i, 0, 0); }
+      if (lens) lens.look(i);
+    } else if (lens) lens.look(null);
+    B.toggle('plain', plain); B.toggle('css', plain || !lens || lens.lost); B.toggle('dark', !!dark); wake();
   },
   setState(s){
     const was = state; state = s;
