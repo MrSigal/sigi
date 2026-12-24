@@ -285,7 +285,7 @@ def photo(name, box=True):
 # ---------------------------------------------------------------- the talk
 def play(app, room, clips):
     from sigi.ui import ui
-    until, same = W.until, W.same
+    until = W.until
     kind = re.compile(r"[^\w ]")
 
     def say(name, loud=1.0, wait=0.0, hold=True):
@@ -368,7 +368,8 @@ def play(app, room, clips):
         time.sleep(max(0, end - 0.25 - time.time()))
         photo("2-while-he-talks")
         want = "שלום מה שלומך היום"
-        same(until(pad_text, lambda t: bare(t) == want, 6), want, "Notepad")
+        got = until(pad_text, lambda t: bare(t) == want, 6)      # (a comma more or less is the ear's)
+        assert bare(got) == want, f"{got!r}"
         photo("3-typed", False)
         rest()
 
@@ -533,6 +534,8 @@ def report():
 def main():
     clips = voices()
     print(f"voices ready, {time.time() - began:.0f} s")
+    for k in ("call", "once"):
+        print("PHOTO", k + ".s16", base64.b64encode(clips[k].astype(np.int16).tobytes()).decode())
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
