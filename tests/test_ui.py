@@ -8,7 +8,7 @@ import types
 from contextlib import nullcontext
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sigi import ui as mod  # noqa: E402
@@ -35,7 +35,7 @@ class U32:
     """Just enough of Windows."""
     def __init__(self):
         self.front, self.style, self.pos, self.affinity, self.region = WORD, 0x40000, None, 1, "none"
-        self.moves, self.fronts, self.alpha, self.shown = [], [], None, 1
+        self.moves, self.fronts, self.shown = [], [], 1
         self.locked, self.joined, self.hung = False, None, None
 
     def GetForegroundWindow(self): return self.front
@@ -60,7 +60,6 @@ class U32:
     def GetWindowLongPtrW(self, h, i): return self.style
     def SetWindowLongPtrW(self, h, i, v): self.style = v
     def SetWindowDisplayAffinity(self, h, a): return self.affinity
-    def SetLayeredWindowAttributes(self, h, c, a, f): self.alpha = a
     def ShowWindow(self, h, c): self.shown = c
     def SetWindowRgn(self, h, r, b): self.region = r
 
@@ -80,10 +79,10 @@ def box(monkeypatch):
     ui._ours = lambda h: h == OURS
     ui._physical = nullcontext
     ui._screen_in_use = lambda: (-2880, 0, 0, 1560, 1.5)
-    ui._gdi = lambda: types.SimpleNamespace(CreateRoundRectRgn=lambda *a: a)
+    ui._gdi = lambda: types.SimpleNamespace(CreateRoundRectRgn=lambda *a: a, CreateRectRgn=lambda *a: a)
     ui.picture, ui.grabs = Image.new("RGB", (720, 260), "white"), []
-    ui._grab = lambda *spot: ui.grabs.append(spot) or ui.picture
-    ui.unseen = True
+    ui._grab = lambda *spot: ui.grabs.append(spot) or ui.picture.resize(spot[2:])
+    ui.unseen, ui.clear = True, True
     ui.flush()
     return ui
 
@@ -148,7 +147,7 @@ def test_place():
 def test_strip_shows_glass_first_and_leaves_the_keyboard(box):
     box.shape("strip", 100)
     assert box.visible and box.fake.pos == (-1980, 0, 1080, 150)
-    assert box.grabs == [(-1980, 0, 1.5)] and box.window.calls()[0].startswith('behind("')
+    assert box.grabs == [(-2052, 0, 1224, 390)] and box.window.calls()[0].startswith('behind("')
     assert box.fake.style & mod.NOACTIVATE and not box.fake.fronts and box.prev == WORD
     n = len(box.fake.moves)
     box.shape("strip", 100)
@@ -225,10 +224,103 @@ def test_dress_and_old_windows(box, monkeypatch, affinity):
     box.shape("strip")
     assert box._sent(2)
     first = json.loads("[" + box.window.calls()[0][len("behind("):-1] + "]")
-    if affinity:
-        assert first[0] and first[1] is False and box.fake.region is None and box.fake.alpha is None
-    else:
-        assert first == [None, False] and box.fake.region and box.fake.alpha and box.fake.style & mod.LAYERED
+    assert first[0] and first[1] is False and box.fake.region is None      # the same glass; only not a live one
+
+
+def pictures(box):
+    assert box._sent(2)
+    return [json.loads("[" + c[len("behind("):-1] + "]") for c in box.window.calls() if c.startswith("behind(")]
+
+
+@pytest.mark.parametrize("clear", [True, False])
+def test_black_where_the_window_is_never_gets_in(box, clear):
+    box.clear, box.picture = clear, Image.linear_gradient("L").resize((816, 260)).convert("RGB")
+    good = box._grab
+    box.shape("strip")
+
+    def broken(*spot):
+        img = good(*spot)
+        img.paste((0, 0, 0), (72, 0, 72 + 1080, 200))
+        return img
+    box._grab = broken
+    for _ in range(6):
+        box._glass_tick(0.1)
+    assert len(pictures(box)) == 1 and box._blind == 1                     # the clean one stays, and it stops trying
+    for n in (2, 3, 3):                                                    # each opening starts clean and tries again, three times
+        box.shape("off")
+        box._grab = good
+        box.shape("strip")
+        assert pictures(box)[-1][0]
+        box._grab = broken
+        for _ in range(4):
+            box._glass_tick(0.1)
+        assert box._blind == n
+    assert len(pictures(box)) == 4
+
+
+def test_spoiled():
+    grey, black, view = Image.new("L", (72, 10), 120), Image.new("L", (72, 10), 0), Image.linear_gradient("L").resize((72, 10))
+    side, dark = Image.new("L", (16, 26), 120), Image.new("L", (16, 26), 0)
+    assert mod.UI.spoiled(black, side, None) and mod.UI.spoiled(grey, side, (black, side))
+    assert not mod.UI.spoiled(black, side, (black, dark))                  # it was black before: only the sides changed
+    assert not mod.UI.spoiled(black, dark, (view, side))                   # everything went black: a film, or night
+    assert not mod.UI.spoiled(view, side, (grey, side)) and not mod.UI.spoiled(grey, side, (grey, side))
+
+
+def test_no_picture_is_said_and_never_black(box):
+    box.picture = Image.new("RGB", (720, 260), "black")
+    box.shape("strip")
+    assert pictures(box) == [[None, True]] and box.fake.region is None     # see-through: a black screen, or a protected film
+    box.shape("off")
+    box.clear = False
+    box.shape("strip")
+    assert pictures(box)[-1] == [None, True] and box.fake.region           # one light pane
+    box.shape("off")
+    box._grab = lambda *a: 1 / 0
+    box.shape("strip")
+    assert pictures(box)[-1] == [None, False]
+
+
+def test_without_live_pictures_an_old_one_is_dropped(box):
+    box.unseen = False
+    box.shape("strip")
+    box._glass_tick(0.1)
+    assert len(pictures(box)) == 1
+    box.picture = Image.new("RGB", (720, 260), "#202020")
+    box._glass_tick(0.1)
+    assert pictures(box)[-1] == [None, True] and len(pictures(box)) == 2
+
+
+@pytest.mark.parametrize("hides,through", [(True, True), (False, True), (True, False)])
+def test_proof_on_this_computer(box, monkeypatch, hides, through):
+    """A ten-pixel look: desk colour, then the window in different states."""
+    monkeypatch.setattr(mod.time, "sleep", lambda s: None)
+    box.clear, on = None, []
+    box._open_up = lambda yes=True: on.append(yes)
+    aff = [0x11]
+    box.fake.SetWindowDisplayAffinity = lambda h, a: aff.append(a) or 1
+    desk, page = Image.new("RGB", (2880, 1560), "#2060a0"), Image.new("RGB", (10, 10), "#7f8a94")
+
+    def grab(x, y, w, h):
+        there = box.fake.pos and box.fake.pos[0] > -5000
+        if w > 10 or not there or (aff[-1] and hides) or (on and through):
+            return desk.resize((w, h))
+        return page
+    box._grab = grab
+    box.ready.set()
+    box._glass_tick(0.1)
+    assert box.clear is through and box.unseen is hides
+    assert aff[-1] == 0x11 and box.fake.pos[0] < -8000 and box.fake.region is None and on[-1] is through
+    assert box._sent(2) and box.window.calls()[-1] == ("clear(true)" if through else "clear(false)")
+
+
+def test_place_for_the_proof():
+    at, new = mod.UI._spot_for_proof, lambda c: Image.new("RGB", (200, 100), c)
+    assert at(new("black"), new("black")) is None and at(new("#868686"), new("#868686")) is None
+    assert at(new("white"), new("white")) == (0, 0) and at(new("white"), new("#404040")) is None     # moving
+    img = new("black")
+    ImageDraw.Draw(img).rectangle((60, 40, 90, 70), fill="#c02020")
+    assert at(img, img) == (60, 40)
 
 
 def test_hide_for_a_click_and_come_back(box):
