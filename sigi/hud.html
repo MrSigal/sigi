@@ -52,8 +52,13 @@ button{cursor:pointer}
 @keyframes word{from{opacity:0}}
 .ghost{font-size:21px;line-height:30px;text-align:right;overflow-wrap:anywhere;position:absolute;inset-inline:0;top:0;pointer-events:none;animation:gone .16s ease-in both}
 @keyframes gone{to{opacity:0}}
-#sub{font-size:15.5px;line-height:22px;color:var(--gsoft);padding-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* beneath his words: what is being done, or an answer he talked over; and how many tasks wait */
+#sub{display:flex;gap:10px;justify-content:flex-start;font-size:15.5px;line-height:22px;color:var(--gsoft);padding-top:3px}
 #sub:empty{display:none}
+#sub>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#sub .more{flex:none}
+#sub .doing+.more::before{content:"·";margin-inline-end:10px}
+#sub.read .doing{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 /* three dots that wait for him and stand up with his voice; they sit where the next word will be */
 #meter{display:inline-flex;gap:4px;align-items:center;height:22px;vertical-align:-4px;margin-right:8px;direction:ltr}
 #meter i{width:3.5px;height:22px;border-radius:2px;background:var(--g);transform:scaleY(.16)}
@@ -62,7 +67,9 @@ button{cursor:pointer}
 .end:focus-visible,.glass textarea:focus-visible{outline-color:var(--g)}
 .can-stop #stop,.typing #send.ready{opacity:1;pointer-events:auto}
 .typing #stop{display:none}
-#stop::before{content:"";width:10px;height:10px;border-radius:2.5px;background:var(--g)}
+#stop::before,#stop::after{content:"";grid-area:1/1;width:10px;height:10px;border-radius:2.5px;background:var(--g);transition:width .2s,height .2s,transform .2s}
+body:not(.busy) #stop::before,body:not(.busy) #stop::after{width:14px;height:2px;border-radius:1px;transform:rotate(45deg)}
+body:not(.busy) #stop::after{transform:rotate(-45deg)}
 #send svg{width:17px;height:17px;stroke:var(--g);fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
 #cmd{display:none;width:100%;height:30px;max-height:120px;resize:none;outline:none!important;font-size:21px;line-height:30px;overflow:auto;scrollbar-width:none;caret-color:var(--g)}
 #cmd::placeholder{color:var(--gsoft);opacity:1}
@@ -180,17 +187,6 @@ kbd{font:inherit;font-size:14px;line-height:24px;padding:0 9px;border-radius:7px
       <div class="top"><span class="name">תקרה ליום</span><span class="told"></span><span class="fill"></span>
         <div class="step"><button id="less" aria-label="להוריד את התקרה">−</button><output id="cap"></output><button id="moreCap" aria-label="להעלות את התקרה">+</button></div></div>
       <div class="spent"><i id="spentBar"></i></div><div class="hint" id="spent"></div><div class="err" role="alert"></div>
-    </section>
-
-    <section class="item" data-row="voice">
-      <div class="top"><span class="name">קול</span><button class="link" id="listen">לשמוע</button><span class="told"></span><span class="fill"></span>
-        <div class="pair" role="radiogroup" aria-label="קול" data-pick="voice"><button role="radio" data-v="he-IL-AvriNeural">אברי</button><button role="radio" data-v="he-IL-HilaNeural">הילה</button></div></div>
-      <div class="err" role="alert"></div>
-    </section>
-
-    <section class="item" data-row="speak">
-      <div class="top"><span class="name" id="n1">לענות בקול</span><span class="told"></span><span class="fill"></span><button class="sw" role="switch" data-sw="speak" aria-labelledby="n1"></button></div>
-      <div class="err" role="alert"></div>
     </section>
 
     <section class="item" data-row="wake_threshold">
@@ -360,7 +356,7 @@ function step(t){
   $('#inner').style.opacity = Math.max(0, (w / FULL - .6) / .4);
   if (calm.matches) head = .06; else if (now.busy > 0 && now.show > 0) { head = (head + dt / 3.2) % 1; moving = true; }
   if (lens) lens.draw({x: left, y: TOP, w, h: now.h, show: now.show, dark: now.dark, busy: now.busy * (calm.matches ? .7 : 1), head});
-  if (B.contains('listening') && meter.isConnected) {
+  if (hears() && meter.isConnected) {
     beat += dt; heard += (loud - heard) * (loud > heard ? .38 : .1); loud *= .9;
     [...meter.children].forEach((b, i) => b.style.transform = `scaleY(${Math.min(1, .16 + heard * [.5, .84, .62][i] * (.86 + .14 * Math.sin(beat * 9 + i * 1.9))).toFixed(3)})`);
     moving = moving || heard > .01;
@@ -394,15 +390,15 @@ function shut(){
   if (B.contains('typing') || B.contains('sheet-open') || state !== 'idle') return;
   if (glass.matches(':hover') && Date.now() - hold < 15000 && hold) { closing = setTimeout(shut, 700); return; }     // he is still reading
   open = false; opening++; goal.show = 0; goal.w = FULL * .86; goal.busy = 0; wake();
-  setTimeout(() => { if (!open && !B.contains('sheet-open')) { setShape('off', 0); clear(); doing = ''; hold = 0; } }, calm.matches ? 0 : 300);
+  setTimeout(() => { if (!open && !B.contains('sheet-open')) { setShape('off', 0); clear(); doing = ''; hold = overEnd = 0; } }, calm.matches ? 0 : 300);
 }
 
 /* ---------- words: those that stay do not move, new ones come in softly ---------- */
 const words = $('#words'), view = $('#view'), meter = document.createElement('span');
 meter.id = 'meter'; meter.setAttribute('aria-hidden', 'true'); meter.append(...[0, 1, 2].map(() => document.createElement('i')));
-let kind = '', reading = 0;                                     // what is written now: '' | wait | user | sigi | action
+let kind = '', reading = 0;                                     // what is written now: '' | wait | user | sigi
 const spans = () => [...words.children].filter(e => e !== meter && !e.classList.contains('ghost'));
-const clear = () => { clearInterval(reading); words.replaceChildren(); words.className = ''; $('#sub').textContent = ''; kind = ''; view.classList.remove('more'); view.scrollTop = 0; };
+const clear = () => { clearInterval(reading); words.replaceChildren(); words.className = ''; $('#sub').replaceChildren(); kind = ''; view.classList.remove('more'); view.scrollTop = 0; };
 function write_(text, as, final = true){
   const next = String(text ?? '').split(/\s+/).filter(Boolean);
   clearInterval(reading);
@@ -412,7 +408,7 @@ function write_(text, as, final = true){
     view.scrollTop = 0;
   }
   const swap = kind !== as; kind = as; meter.className = swap && as !== 'wait' ? 'late' : '';
-  words.className = as === 'wait' ? 'wait' : as === 'action' ? 'short' : '';
+  words.className = as === 'wait' ? 'wait' : '';
   words.dir = /[\u0590-\u05ff]/.test(text) || !next.length ? 'rtl' : 'ltr';
   const old = spans(); let a = 0, z = 0;
   while (a < next.length && a < old.length && old[a].textContent === next[a]) a++;
@@ -428,9 +424,9 @@ function write_(text, as, final = true){
   place();
   if (as === 'user') toEnd(); else if (as === 'sigi') readAlong(all);
 }
-function place(){ if (state === 'listening') { if (words.lastChild !== meter) words.append(meter); } else meter.remove(); fit(); }
+function place(){ if (hears()) { if (words.lastChild !== meter) words.append(meter); } else meter.remove(); fit(); }
 function toEnd(){ const far = words.offsetHeight > 120; view.classList.toggle('more', far); if (far) view.scrollTo({top: words.offsetHeight, behavior: calm.matches ? 'auto' : 'smooth'}); }
-/* a long answer moves up line by line, at about the speed it is spoken */
+/* a long answer moves up line by line, at about the speed it is read */
 function readAlong(all){
   if (words.offsetHeight <= 120) { view.classList.remove('more'); return; }
   const t0 = Date.now(); reading = setInterval(() => {
@@ -444,7 +440,18 @@ view.addEventListener('wheel', e => { clearInterval(reading); view.scrollTop += 
 /* ---------- called from Python ---------- */
 let state = 'idle', convo = false, doing = '', back = 0, newer = '';
 const busy = () => state === 'thinking' || state === 'working';
-const time = text => Math.min(14000, 2600 + String(text).length * 62);
+const hears = () => convo || state === 'listening';                // the microphone is his, also while something is being done
+const time = text => Math.min(20000, 3000 + String(text).length * 65);
+/* the line beneath: the answer he talked over, for as long as reading takes; otherwise the running action. It changes only when it has to */
+let answer = '', over = '', overEnd = 0, overT = 0, more = 0, saying = 0;
+function sub(){
+  const read = Date.now() < overEnd, text = read ? over : doing, e = $('#sub'), parts = [];
+  const line = (c, t) => { const old = e.querySelector('.' + c); if (!t) return; const n = old || document.createElement('span'); n.className = c; if (n.textContent !== t) n.textContent = t; parts.push(n); };
+  line('doing', text); line('more', more ? 'עוד ' + more : '');
+  if (parts.length !== e.children.length || parts.some((p, i) => e.children[i] !== p)) e.replaceChildren(...parts);
+  e.classList.toggle('read', read); fit();
+}
+function aside(text, until){ over = text; overEnd = until; clearTimeout(overT); overT = setTimeout(sub, until - Date.now() + 20); sub(); }
 window.hud = {
   /* data: a jpeg of the 720x260 part of the screen at any resolution, or null when this Windows can't show what is behind */
   async behind(data, dark){
@@ -454,36 +461,41 @@ window.hud = {
     c.getContext('2d').drawImage(i, 0, 0); if (lens) lens.look(i);
     B.toggle('dark', !!dark); goal.dark = dark ? 1 : 0; if (!open) now.dark = goal.dark; wake();
   },
+  /* listening = nothing is being done; in a conversation he is heard in every state but idle */
   setState(s){
-    const was = state; state = s;
-    B.remove('listening', 'thinking', 'working', 'speaking', 'idle'); B.add(s);
-    B.toggle('can-stop', busy() || s === 'speaking'); B.toggle('busy', busy()); goal.busy = busy() ? 1 : 0;
+    const was = state; state = s; clearTimeout(back);
+    B.remove('listening', 'thinking', 'working', 'idle'); B.add(s);
+    B.toggle('can-stop', s !== 'idle'); B.toggle('busy', busy()); goal.busy = busy() ? 1 : 0;
     if (busy() && was !== 'thinking' && was !== 'working') head = 0;
-    if (s === 'idle') { if (!open) return; place(); if (kind === 'wait') hold = 0; closeIn(was === 'speaking' ? 3200 : 700); return; }
-    if (s === 'listening' && B.contains('typing')) endTyping(true);          // while he works, a correction can be written in peace
-    if (s === 'listening' && was !== s) { $('#sub').textContent = ''; doing = ''; if (!(convo && kind === 'sigi')) { if (kind === 'user') clear(); write_('מקשיב', 'wait'); } }
-    if (busy() && (!kind || kind === 'wait')) write_('רגע', 'wait');
-    if (s === 'speaking' && kind === 'wait') clear();
-    place(); if (kind || s !== 'speaking') openUp();
+    if (!busy()) doing = ''; else if (!doing && kind === 'user') doing = 'חושב';
+    if (s === 'idle') { if (!open) return; sub(); place(); if (kind === 'wait') hold = 0; closeIn(700); return; }
+    if (was === 'idle') { if (B.contains('typing') && s === 'listening') endTyping(true); if (s === 'listening') { clear(); write_('מקשיב', 'wait'); } }
+    else if (s === 'listening' && kind === 'user') back = setTimeout(() => write_('מקשיב', 'wait'), 1800);        // done, and there was nothing to say
+    if (busy() && !kind) write_('רגע', 'wait');
+    sub(); place(); openUp();
   },
-  conversation(on){ convo = !!on; },
+  conversation(on){ convo = !!on; place(); },
   hearing(text, final){
-    if (!String(text ?? '').trim()) return; clearTimeout(back); hold = 0;
-    write_(text, 'user', !!final); openUp(); if (state === 'idle') closeIn(2500);
-    if (!final && busy() && doing) back = setTimeout(() => { if (busy() && kind === 'user') write_(doing, 'action'); }, 4000);
+    if (!String(text ?? '').trim()) return; clearTimeout(back);
+    if (kind === 'sigi' && Date.now() < hold) aside(answer, hold);
+    hold = 0; saying = final ? 0 : Date.now(); if (busy() && !doing) doing = 'חושב';
+    write_(text, 'user', !!final); sub(); openUp(); if (state === 'idle') closeIn(2500);
   },
   say(role, text){
-    if (!String(text ?? '').trim()) return; clearTimeout(back); $('#sub').textContent = '';
-    write_(text, role === 'user' ? 'user' : 'sigi'); hold = role === 'user' ? 0 : Date.now() + time(text); openUp(); if (state === 'idle') closeIn(role === 'user' ? 3000 : 0);
+    if (!String(text ?? '').trim()) return; clearTimeout(back); const until = Date.now() + time(text);
+    if (role === 'sigi' && Date.now() - saying < 2500) { aside(text, until); openUp(); return; }                  // he is in the middle of a sentence
+    if (role === 'sigi') { answer = text; overEnd = 0; }
+    write_(text, role === 'user' ? 'user' : 'sigi'); hold = role === 'user' ? 0 : until; sub(); openUp(); if (state === 'idle') closeIn(role === 'user' ? 3000 : 0);
   },
-  action(text){ if (!String(text ?? '').trim()) return; clearTimeout(back); hold = 0; doing = text; $('#sub').textContent = ''; write_(text, 'action'); openUp(); if (state === 'idle') closeIn(2500); },
+  action(text){ if (!String(text ?? '').trim()) return; doing = text; if (!kind) write_('רגע', 'wait'); sub(); openUp(); if (state === 'idle') { hold = 0; closeIn(2500); } },
+  waiting(n){ more = n; sub(); },                                // tasks that wait their turn
   toast(text, kind_ = 'info'){
     if (B.contains('sheet-open')) return;
-    if (state !== 'idle' || B.contains('typing')) { $('#sub').textContent = text; openUp(); return; }
-    $('#sub').textContent = ''; write_(text, 'sigi'); hold = Date.now() + time(text) + (kind_ === 'info' ? 0 : 3000); openUp(); closeIn(0);
+    if (state !== 'idle' || B.contains('typing')) { aside(text, Date.now() + time(text)); openUp(); return; }
+    overEnd = 0; doing = ''; sub(); answer = text; write_(text, 'sigi'); hold = Date.now() + time(text) + (kind_ === 'info' ? 0 : 3000); openUp(); closeIn(0);
   },
-  level(v){ loud = Math.max(loud, Math.min(1, +v || 0)); if (state === 'listening') wake(); },
-  forgetLast(){ clearTimeout(back); hold = 0; if (state === 'listening') { clear(); write_('מקשיב', 'wait'); } else if (busy() && doing) write_(doing, 'action'); else closeIn(0); },
+  level(v){ loud = Math.max(loud, Math.min(1, +v || 0)); if (hears()) wake(); },
+  forgetLast(){ saying = 0; if (state === 'idle') { hold = 0; closeIn(0); } else if (kind === 'user') { clearTimeout(back); write_('מקשיב', 'wait'); } },
   updateAvailable(v){ newer = v; showUpdate(); if (state === 'idle' && !open) hud.toast('יש גרסה חדשה. אפשר לעדכן בהגדרות.'); },
   settings(){ return openSheet(false); },
   write(){ startTyping(); }
@@ -491,7 +503,7 @@ window.hud = {
 
 /* ---------- the box itself: click = talk, double click = write, right click = settings ---------- */
 let clickT = 0;
-glass.addEventListener('click', e => { if (e.target.closest('button') || B.contains('typing') || !(state === 'idle' || state === 'listening')) return; clearTimeout(clickT); clickT = setTimeout(() => tell('push_to_talk'), 240); });
+glass.addEventListener('click', e => { if (e.target.closest('button') || B.contains('typing') || state !== 'idle') return; clearTimeout(clickT); clickT = setTimeout(() => tell('push_to_talk'), 240); });
 glass.addEventListener('dblclick', e => { if (!e.target.closest('button') && !B.contains('typing')) startTyping(); });
 addEventListener('contextmenu', e => { if (e.target.matches('input,textarea')) return; e.preventDefault(); if (!B.contains('sheet-open')) hud.settings(); });
 /* a link or file dropped on the box would open here, with Sigi's powers */
@@ -552,10 +564,6 @@ $('#hot').onclick = () => save('hotkey', {hotkey: cfg.hotkey ? '' : HOT});
 $('#wake').onchange = e => save('wake_threshold', {wake_threshold: +(1.2 - e.target.value).toFixed(2)});
 $('#less').onclick = () => save('daily_cap', {daily_cap: [...CAPS].reverse().find(v => v < cfg.daily_cap) || CAPS[0]});
 $('#moreCap').onclick = () => save('daily_cap', {daily_cap: CAPS.find(v => v > cfg.daily_cap) || CAPS[CAPS.length - 1]});
-$('#listen').onclick = async e => {
-  e.target.disabled = true; let r; try { r = await call('test_voice', cfg.voice); } catch (x) {}
-  e.target.disabled = false; if (r && r.ok === false) wrong('voice', r.error || 'לא הצלחתי להשמיע. בדוק את האינטרנט והרמקול.'); else row('voice').querySelector('.err').textContent = '';
-};
 let learning = false;
 $('#mine').onclick = async () => {
   if (learning) return; if (cfg.voice_enrolled || cfg.only_my_voice) return save('only_my_voice', {only_my_voice: !cfg.only_my_voice});

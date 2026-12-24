@@ -9,7 +9,7 @@ import pytest
 sync = pytest.importorskip("playwright.sync_api")
 Image = pytest.importorskip("PIL.Image")
 PAGE = Path(__file__).resolve().parents[1] / "sigi" / "hud.html"
-API = """window.LOG=[];window.CFG=Object.assign({model:'claude-haiku-5-5',daily_cap:1,voice:'he-IL-AvriNeural',speak:true,wake_threshold:.6,
+API = """window.LOG=[];window.CFG=Object.assign({model:'claude-haiku-5-5',daily_cap:1,wake_threshold:.6,
 hotkey:'ctrl+alt+space',only_my_voice:false,start_with_windows:true,has_key:true,version:'11.0',spent_today:.37,voice_enrolled:false,mic_ok:true},%s);
 window.start=()=>{window.pywebview={api:new Proxy({},{get:(t,k)=>k==='then'?undefined:async(...a)=>{LOG.push([k,...a]);
 if(k==='get_settings')return{...CFG};if(k==='save_settings'){if(window.FAIL)return{ok:false,error:FAIL};Object.assign(CFG,a[0])}
@@ -61,7 +61,7 @@ def test_no_network_and_only_known_calls():
     src = PAGE.read_text(encoding="utf-8")
     page = re.sub(r"data:font/woff2;base64,[^)]+", "", src)
     assert not re.search(r"""(?:src|href)=["']?https?:|url\(\s*https?:|fetch\(|XMLHttp""", page)
-    known = {"ui_ready", "shape", "push_to_talk", "stop", "send_text", "get_settings", "save_settings", "test_voice", "enroll_voice",
+    known = {"ui_ready", "shape", "push_to_talk", "stop", "send_text", "get_settings", "save_settings", "enroll_voice",
              "forget_voice", "check_update", "update_now", "open_link", "quit"}
     assert set(re.findall(r"\b(?:tell|call)\('(\w+)'", page)) == known
 
@@ -92,7 +92,7 @@ def test_live_words_stay_and_settle(make):
 
 def test_mixed_text_keeps_english_order(make):
     g = make()
-    g.evaluate("hud.setState('speaking');hud.say('sigi','פותח את Google Flights עכשיו')")
+    g.evaluate("hud.setState('listening');hud.say('sigi','פותח את Google Flights עכשיו')")
     left = g.evaluate("[...document.querySelectorAll('#words span')].map(e=>e.getBoundingClientRect().left)")
     assert left[2] < left[3] < left[1] and left[4] < left[2]
 
@@ -111,10 +111,11 @@ def test_grows_then_leaves(make):
     g.evaluate("hud.setState('listening')")
     g.wait_for_timeout(700)
     small = shapes(g)[-1][2]
-    g.evaluate("hud.setState('speaking');hud.say('sigi','תשובה ארוכה '.repeat(9))")
+    g.evaluate("hud.setState('listening');hud.say('sigi','תשובה ארוכה '.repeat(9))")
     g.wait_for_timeout(700)
     assert shapes(g)[-1][2] > small
-    g.evaluate("hud.setState('working');hud.action('פותח')")
+    g.evaluate("hud.setState('working');hud.hearing('עוד',true);hud.setState('listening');hud.forgetLast()")
+    g.evaluate("overEnd=0;sub()")
     g.wait_for_timeout(900)
     assert shapes(g)[-1] == ["shape", "strip", small]
     g.evaluate("hud.setState('idle')")
@@ -124,10 +125,43 @@ def test_grows_then_leaves(make):
 
 def test_correction_while_working(make):
     g = make()
-    g.evaluate("hud.setState('working');hud.action('פותח את Chrome');hud.hearing('לא, את Edge',true)")
-    assert words(g) == "לא, את Edge"
-    g.evaluate("hud.action('פותח את Edge')")
-    assert words(g) == "פותח את Edge"
+    g.evaluate("hud.conversation(true);hud.setState('working');hud.action('פותח את Chrome');hud.hearing('לא, את Edge')")
+    assert (words(g), g.inner_text("#sub")) == ("לא, את Edge", "פותח את Chrome")          # both at the same time
+    assert g.evaluate("meter.isConnected")                                                  # and he sees that he is heard
+    g.evaluate("window.line=document.querySelector('#sub .doing');hud.action('פותח את Edge');hud.waiting(2)")
+    assert words(g) == "לא, את Edge" and g.inner_text("#sub .more") == "עוד 2"
+    assert g.evaluate("line===document.querySelector('#sub .doing') && line.textContent") == "פותח את Edge"    # changed in place
+    g.evaluate("hud.waiting(0);hud.setState('listening')")
+    assert g.evaluate("document.querySelector('#sub').children.length") == 0
+    g.click("#stop")
+    assert ["stop"] in g.evaluate("LOG")
+
+
+def test_talking_over_an_answer(make):
+    g = make()
+    g.evaluate("hud.conversation(true);hud.setState('listening');hud.say('sigi','יש לך שלוש פגישות היום');hud.hearing('ומה')")
+    assert (words(g), g.inner_text("#sub")) == ("ומה", "יש לך שלוש פגישות היום")
+    g.evaluate("hud.hearing('ומה מחר');hud.setState('working');hud.say('sigi','מחר אין כלום')")   # an answer comes while he talks
+    assert (words(g), g.inner_text("#sub")) == ("ומה מחר", "מחר אין כלום")
+    g.evaluate("overEnd=0;hud.action('בודק')")
+    assert g.inner_text("#sub") == "בודק"
+
+
+def test_after_a_silent_task_it_listens_again(make):
+    g = make()
+    g.evaluate("hud.conversation(true);hud.setState('listening');hud.hearing('תפתח כרום',true);hud.setState('working');hud.setState('listening')")
+    assert words(g) == "תפתח כרום"
+    g.wait_for_timeout(2000)
+    assert words(g) == "מקשיב" and shapes(g)[-1][1] == "strip"
+
+
+def test_the_x_ends_it_and_a_click_does_not(make):
+    g = make()
+    g.evaluate("hud.conversation(true);hud.setState('listening')")
+    g.wait_for_timeout(500)
+    g.click("#words")
+    g.wait_for_timeout(300)
+    assert not g.evaluate("LOG.some(x=>x[0]=='push_to_talk'||x[0]=='stop')")
     g.click("#stop")
     assert ["stop"] in g.evaluate("LOG")
 
@@ -176,20 +210,20 @@ def test_settings_save_at_once(make):
     g.click("[data-v=claude-sonnet-5-6]")
     g.click("#moreCap")
     g.click("#hot")
-    g.click("[data-sw=speak]")
+    g.click("[data-sw=start_with_windows]")
     g.evaluate("(e=>{e.value='0.7';e.dispatchEvent(new Event('change'))})(document.querySelector('#wake'))")
     g.wait_for_timeout(50)
     saved = {k: v for x in g.evaluate("LOG.filter(x=>x[0]=='save_settings').map(x=>x[1])") for k, v in x.items()}
-    assert saved == {"model": "claude-sonnet-5-6", "daily_cap": 2, "hotkey": "", "speak": False, "wake_threshold": 0.5}
+    assert saved == {"model": "claude-sonnet-5-6", "daily_cap": 2, "hotkey": "", "start_with_windows": False, "wake_threshold": 0.5}
     assert g.inner_text("[data-row=model] .told") == "נשמר"
     g.click("#update")
     g.wait_for_timeout(50)
     assert "11.2" in g.inner_text("#update")
     g.evaluate("window.FAIL='הדיסק מלא'")
-    g.click("[data-v=he-IL-HilaNeural]")
+    g.click("[data-v=claude-haiku-5-5]")
     g.wait_for_timeout(50)
-    assert g.inner_text("[data-row=voice] .err") == "הדיסק מלא"
-    assert g.get_attribute("[data-v=he-IL-AvriNeural]", "aria-checked") == "true"     # back to what is really saved
+    assert g.inner_text("[data-row=model] .err") == "הדיסק מלא"
+    assert g.get_attribute("[data-v=claude-sonnet-5-6]", "aria-checked") == "true"     # back to what is really saved
 
 
 def test_first_run_and_wrong_key(make):
