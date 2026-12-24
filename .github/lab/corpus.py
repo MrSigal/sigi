@@ -1,9 +1,9 @@
 import asyncio,csv,io,json,os,random,subprocess,sys,tarfile,urllib.request,wave
-import numpy as np, edge_tts
+import numpy as np, edge_tts, imageio_ffmpeg
 R=16000; out=sys.argv[1]; os.makedirs(out,exist_ok=True); H=os.path.dirname(__file__)
 S=open(H+"/sentences.txt",encoding="utf-8").read().split("\n"); S=[s for s in S if s]
 def dec(b):
-    p=subprocess.run(["ffmpeg","-v","error","-i","pipe:0","-f","s16le","-ac","1","-ar","16000","pipe:1"],input=b,stdout=subprocess.PIPE,check=True)
+    p=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i","pipe:0","-f","s16le","-ac","1","-ar","16000","pipe:1"],input=b,stdout=subprocess.PIPE,check=True)
     return np.frombuffer(p.stdout,np.int16).astype(np.float32)
 async def tts(t,v,r):
     for k in range(4):
@@ -51,5 +51,5 @@ async def main():
             x=dec(t.extractfile(m).read()); g=np.random.default_rng(len(idx)); i=f"f{len(idx)}"
             y=np.concatenate([np.zeros(int(.7*R)),x/max(1,level(x))*2500,np.zeros(int(.3*R))])
             save(i,np.clip(y+g.normal(0,12,len(y)),-32768,32767).astype(np.int16)); idx.append(dict(id=i,ref=want[n],cond="real"))
-    json.dump(idx,open(out+"/index.json","w",encoding="utf-8"),ensure_ascii=False); print(len(idx))
+    json.dump(idx,open(out+"/index.json","w",encoding="utf-8"),ensure_ascii=False); print("IDX",json.dumps(idx,ensure_ascii=False))
 asyncio.run(main())
