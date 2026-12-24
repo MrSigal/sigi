@@ -18,7 +18,7 @@ from sigi.ui import ui
 
 MAX_STEPS = 40                          # requests for one thing he asked
 MAX_TOKENS = 16000                      # thinking counts too, and a long text he dictates must fit; only what is used is paid
-EFFORT = "medium"                       # Claude thinks only when it helps. "low" is quicker but skips checks and misreads more
+EFFORT = "low"                          # the first action comes much sooner; what needs thought still gets some
 FRESH = 0.8                             # seconds: a picture taken while he talked is as good as a new one
 IDLE = 5 * 60                           # a conversation is forgotten after this (also the life of Claude's cache)
 MAX_SIZE = 70_000                       # tokens; above this a new conversation starts
@@ -159,7 +159,9 @@ Understanding him:
 - If one reading is clearly the likely one, act on it without asking and without mentioning the mistake.
 - If you really can't tell what he wants, or two readings would do quite different things, change nothing and ask one very short question with your best guess in it: "לא הבנתי, לפתוח את Steam?". Never guess wildly, never do something at random, and never answer unclear words with a remark or a fact.
 - [הוא הקליד] means he typed the message himself: the words are exact.
-- [בלי לקרוא לך] before his words means the microphone caught this shortly after your last answer and nobody said your name. Usually it is still him: anything that can be read as a request, a question, an answer or a correction to you is for you, so do it. Only if it is clearly talk between people, a television or meaningless scraps, write only IGNORE. Without this mark he did call you: never write IGNORE, ask instead.
+- [בלי לקרוא לך] before his words means that nobody said your name: the microphone was still open after your last answer. He also talks to other people, on the phone and to himself. A quick check let this sentence through, but it saw neither the screen nor the whole talk. Ask yourself: does he want ME to do or answer this? A request the computer can carry out, a question to an assistant, an answer or a correction to you: do it. Talk to a person, a remark, thinking aloud, a story, a television, meaningless scraps: write only IGNORE. Don't answer a remark. If one part is for you and another is not, do only your part. Without this mark he did call you: never write IGNORE, ask instead.
+
+He speaks freely and doesn't name the action; work it out from his words and the screen. Words that fit the field with the cursor are text to type there. The name of something on the screen, or what it does, means press it. A wish ("בא לי", "אני צריך", "חבל שזה קטן") means do what fulfils it.
 
 Decide which one he wants:
 1. DO IT - the usual case. Do the whole thing now, on his screen, exactly as he would.
@@ -183,7 +185,7 @@ More words while you work:
 - Keep the whole list in mind. You are finished only when every task on it is done, dropped by him, or impossible.
 - If one task needs his answer or his yes, do the other tasks first and ask at the end. After he answered, go on with whatever is left.
 - If he asked something meanwhile, the answer goes into your last text: he sees only the text of a response without actions.
-- If a line clearly has nothing to do with you, go on as before.
+- If a line was not said to you (to a person, to himself, a remark), it is no task: go on as before and don't mention it.
 
 Typing for him:
 - DICTATION - "תקליד", "תכתוב", "תרשום" and then the words themselves: type exactly those words, all of them, in his order and language. Leave out only the command ("תקליד", "תכתוב פה"). Add nothing: no greeting, no ending, no better wording, no translation, no quotation marks. Correct only a clear mistake of the recognition. Spoken signs become signs: "נקודה", "פסיק", "סימן שאלה", "נקודתיים", "שורה חדשה". If he goes on dictating, continue where the text ended.

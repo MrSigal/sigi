@@ -160,7 +160,7 @@ def unprotect_secret(value):
 
 # ---------------------------------------------------------------- settings
 MODELS = ("claude-haiku-5-5", "claude-sonnet-5-6")
-SETTINGS_VERSION = 2                # 1.0 wrote none. 2: the clever model became the default
+SETTINGS_VERSION = 3                # 1.0 wrote none. 2: the clever model became the default. 3: a shorter pause
 DEFAULTS = {
     "settings_version": SETTINGS_VERSION,
     "anthropic_api_key": "",
@@ -170,7 +170,7 @@ DEFAULTS = {
     "hotkey": "ctrl+alt+space",     # "" = off
     "only_my_voice": False,
     "start_with_windows": True,
-    "pause_seconds": 0.9,           # silence that ends a sentence
+    "pause_seconds": 0.7,           # silence that ends a sentence
     "session_seconds": 25.0,        # quiet that ends a session: nothing said, done or left to read
 }
 _CHOICES = {"model": MODELS}
@@ -221,8 +221,11 @@ def clean_config(data):
 def _migrate(data):
     """Once for a file of Sigi 1.0, where "model" was only the old default. What he picks later stays."""
     was = data.get("settings_version")
-    if not isinstance(was, int) or was < 2:
+    was = was if isinstance(was, int) else 1
+    if was < 2:
         data.pop("model", None)
+    if was < 3:
+        data.pop("pause_seconds", None)
 
 
 def _read_json(path):

@@ -16,11 +16,12 @@ import sys
 import threading
 import time
 from collections import deque, namedtuple
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from sigi import apps, core, direct, system          # direct = dictation and pressing a named button, without Claude
 from sigi.core import BACKGROUND_START, CFG, HERE, OS, VERSION, clean_value, log, save_config
 from sigi.ears import Ears
+from sigi.meant import KEYS, NO, UNSURE, Meant, Thought, orders
 from sigi.overlay import HOLD, overlay
 from sigi.ui import ui
 from sigi.voiceid import voice_id
@@ -37,13 +38,14 @@ AGREES = re.compile(r"(?:כן|בטח|תמשיך|מאשר|קדימה|יאללה|�
 STEER = re.compile(NAME + r"(?:(?:לא|אל|בעצם|אבל|רגע|חכה|שנייה|עצור|תעצור|תפסיק|די|עזוב|תעזוב|בטל|תבטל|טעות|טעית|במקום|דווקא|קודם|לפני זה|תתקן|תחליף|תשנה)(?= )"
                    r"|.*(?<!\S)(?:התכוונתי|לא את זה|לא זה|לא ככה|לא שם|במקום זה)(?!\S))")
 SOUND = re.compile(r"ווליום|עוצמה|סאונד|מוזיקה|שיר|פאוז|תגביר|הגבר|תנמיך|הנמך|תחליש|תשתיק|השתק")          # these disturb no task
+NEXT = re.compile(NAME + r"(?:הבא|עשיתי|סיימתי|לחצתי|פתחתי|בחרתי)(?: (?:את זה|זה|עכשיו|הבא))?")            # the answer to a mark
 GUIDE = 60.0                                      # seconds of quiet that are fine while he follows a mark on the screen
 DICTATING = 90.0                                  # the same, while he dictates
 SURELY = 0.5                                      # a "yes" that is quieter than this part of his own voice may be the television's
 SLOW = 14.0                                       # seconds until words that still aren't written down are given up
 OOPS = "משהו השתבש. נסה שוב."
 
-Task = namedtuple("Task", "text alternatives how at was")          # how: called | overheard (nobody said the name) | typed
+Task = namedtuple("Task", "text alternatives how at was thought", defaults=(Thought(UNSURE),))    # how: called | overheard (nobody said the name) | typed
 
 
 def plain(text):
@@ -59,7 +61,7 @@ class Assistant:
     def __init__(self):
         self.ears = self.brain = self.hotkey = None
         self.starting, self.learning = True, False
-        self.live = False                         # a session is open: everything he says is for Sigi
+        self.live = False                         # a session is open: he is heard without the name
         self.fresh = False                        # its first sentence is still to come: that one is surely for Sigi
         self.working = False                      # work() has something to do
         self.last = 0.0                           # when something was last said, done or read: the quiet is counted from here
@@ -69,6 +71,10 @@ class Assistant:
         self.drops = 0                            # a sentence that is on its way while he stops everything is off too
         self.tasks, self.turn = deque(), threading.Condition(threading.RLock())
         self.said, self.news = deque(), threading.Condition()
+        self.meant, self.judges = Meant(), ThreadPoolExecutor(3, "meant")     # was it said to Sigi, and what is simple?
+        self.doing = ""                           # the task that runs, in his words
+        self.did = []                             # done without the brain since it was last asked
+        self.view = None                          # (when, Future): window, field and buttons, looked up while he talks
         self.jobs = queue.Queue()
         self.called = threading.Event()           # hotkey or a click: open a session
         self.over = threading.Event()             # stopped by hand: the session ends in the middle of a word
@@ -152,6 +158,7 @@ class Assistant:
 
     def use_ears(self, ears):
         ears.halt = self.over
+        ears.on_words = self.think
         ears.on_speech = self.talks               # before his sentence ends, so the first request finds an open connection
         self.ears, self._ears_wait = ears, 5.0
 
@@ -168,6 +175,7 @@ class Assistant:
     def talks(self):
         """He started a sentence: connection and picture are ready before it ends."""
         self.warm()
+        self.view = self.judges.submit(direct.scene)
         if self.brain:
             self.brain.look()
 
@@ -219,6 +227,8 @@ class Assistant:
             ui.write()
             return
         self.last, self.bye, self.fresh, self.live = time.monotonic(), False, True, True
+        self.meant.reset()
+        self.did = []
         ui.js("conversation", True)
         self.settle()
         self.warm()
@@ -227,8 +237,10 @@ class Assistant:
                 with self.news:
                     if self.over.is_set():
                         break
+                    said.sure, said.verdict = self.fresh and not self.said, None
+                    said.ready = False
                     self.said.append(said)
-                said.job.add_done_callback(self._ring)
+                said.job.add_done_callback(lambda _, said=said: self._ring(said))
         finally:
             self.live = False
             if self.brain_waits():
@@ -262,15 +274,59 @@ class Assistant:
             ui.toast("אני מגיב רק לקול שאני מכיר.", "warn")
 
     # ------------------------------------------------------------------ follow(): from sound to words, in his order
-    def _ring(self, _):
+    def think(self, job):
+        """The words of a sentence are there, maybe before it is surely over: find out beside everything else what he means.
+        A job whose sentence went on is simply forgotten."""
+        try:
+            if job.cancelled() or job.exception() or getattr(job, "thought", None):
+                return
+            text, others = job.result()
+            if not text:
+                return
+            called = self.fresh and not self.said or bool(Ears.NAME_RE.search(text))
+            words, view = self.ears.strip_name(text, called), self.view
+            if len(re.findall(r"\w", words)) < 2 or self.surely(words):
+                return
+
+            def scene():
+                try:
+                    return view.result(0.4) if view else {}
+                except Exception:
+                    return {}
+            asked = bool(self.asked or self.brain and self.brain.expects)
+            job.thought = self.judges.submit(self.meant.think, self.brain, words, others, scene, self.doing, asked, called)
+        except Exception as e:                    # take() goes on without it
+            log.info(f"think: {type(e).__name__}")
+
+    def _ring(self, said):
+        self.think(said.job)                      # (usually done already, in the pause)
+        said.verdict = getattr(said.job, "thought", None)
+        with self.news:
+            said.ready = True
+            self.news.notify_all()
+        if said.verdict:
+            said.verdict.add_done_callback(self._notify)
+
+    def _notify(self, _):
         with self.news:
             self.news.notify_all()
+
+    def surely(self, text):
+        """What nobody says by the way: exact orders for the computer, and the short answers Sigi waits for."""
+        bare, brain = plain(text), self.brain
+        if not brain or self.dictating() or Ears.is_stop(text) or WAIT.fullmatch(bare) or BYE.fullmatch(bare):
+            return True
+        if YES.fullmatch(bare) or GO_ON.fullmatch(bare):
+            return bool(self.asked or self.brain_waits() or brain.consent.pending or brain.expects)
+        if brain.guiding and NEXT.fullmatch(bare):
+            return True
+        return bool(direct.mine(text) or apps.instant(text))
 
     def _next(self):
         """The first sentence, once its words are known; only a stop overtakes the ones before it."""
         for i, said in enumerate(self.said):
             done = said.job.done()
-            if i == 0 and (done or time.monotonic() - said.at > SLOW + len(said.pcm) / 16000):
+            if i == 0 and (said.ready and (not said.verdict or said.verdict.done()) or time.monotonic() - said.at > SLOW + len(said.pcm) / 16000):
                 return said
             if done and not self.dictating() and not said.job.exception() and Ears.is_stop(said.job.result()[0]):
                 return said
@@ -314,10 +370,20 @@ class Assistant:
             return
         if drops != self.drops:
             return
+        thought = said.verdict.result() if said.verdict and said.verdict.done() else Thought(UNSURE)
+        sure = said.sure or said.called or bool(Ears.NAME_RE.search(text))
+        if said.verdict and not sure:
+            verdict = thought.verdict
+            if verdict == UNSURE and self.working and not (orders(words) or STEER.match(plain(words))):
+                verdict = NO                      # in doubt the work isn't disturbed; at rest the brain looks at it once more
+            if verdict == NO:
+                self.meant.note("other", words)   # he sees his words leave, and nothing happens
+                ui.js("forgetLast")
+                return
         ears.show(said, words)
         how = "called" if self.fresh or Ears.NAME_RE.search(text) else "overheard"
         self.fresh = False
-        self.route(words, others, how, said.at)
+        self.route(words, others, how, said.at, thought)
 
     def his(self, said, text, ref):
         """Cheap checks on this PC; the brain decides about the rest (IGNORE)."""
@@ -331,14 +397,15 @@ class Assistant:
         return voice_id.allowed(said.pcm, True)   # (always true unless he asked for only his voice)
 
     # ------------------------------------------------------------------ the one place where a sentence finds its way
-    def route(self, text, alternatives=(), how="typed", at=None):
+    def route(self, text, alternatives=(), how="typed", at=None, thought=Thought(UNSURE)):
         """text: what he said, without the name; alternatives: other guesses of the recognition; at: when he began to say it.
         Takes a few ms and never waits. Order matters: what must be immediate comes first."""
+        self.meant.note("typed" if thought.act == "TYPE" else "to", text)
         bare, now, was = plain(text), time.monotonic(), self.last
         at, self.last, self.bye = at or now, now, False
         brain, busy = self.brain, self.working
         if self.dictating():                      # every word is text now, also "רגע" or "די"
-            self.begin(Task(text, alternatives, how, now, was))
+            self.begin(Task(text, alternatives, how, now, was, thought))
             return
         if WAIT.fullmatch(bare):                  # hold it where it is
             if busy and brain and brain.pause():
@@ -370,11 +437,12 @@ class Assistant:
                 threading.Thread(target=self.aside, args=(act,), daemon=True, name="aside").start()
                 return
             steer = self.brain_waits() or bool(STEER.match(bare))
-            if brain and brain.correct(text, now=steer, alternatives=alternatives):
+            hint = " [כנראה התכוון שזה יוקלד]" if thought.act == "TYPE" else ""
+            if brain and brain.correct(text + hint, now=steer, alternatives=alternatives):
                 self.extra += not steer
                 ui.js("waiting", self.extra + len(self.tasks))
                 return
-        self.begin(Task(text, alternatives, how, now, was))
+        self.begin(Task(text, alternatives, how, now, was, thought))
 
     def begin(self, task):
         with self.turn:
@@ -401,14 +469,14 @@ class Assistant:
                 self.working, self.extra = True, 0
                 ui.js("waiting", len(self.tasks))
                 ui.state("thinking")
-            mine = True
+            mine, self.doing = True, task.text
             try:
                 mine = self.do(task)
             except Exception:
                 log.exception("task")
                 ui.toast(OOPS, "error")
             with self.turn:
-                self.extra = 0
+                self.extra, self.doing = 0, ""
                 if mine:
                     self.last = max(self.last, time.monotonic())
                 elif self.last == task.at:
@@ -422,7 +490,8 @@ class Assistant:
                 self.settle()
 
     def do(self, task):
-        """False if it wasn't meant for Sigi. First what needs no Claude: exact typing and buttons, then everyday commands."""
+        """False if it wasn't meant for Sigi. First what needs no brain: exact typing and buttons, everyday commands, and the
+        one simple step that the quick mind already understood."""
         text = task.text
         try:
             if self.dictating() or not (self.brain and self.brain.consent.pending) and direct.mine(text):
@@ -437,6 +506,7 @@ class Assistant:
                 if answer is not None:
                     if not self.stopped.is_set():
                         self.answer(answer)
+                    self.did.append(task.text)
                     return True
                 text += direct.note()
             act = apps.instant(task.text)
@@ -449,11 +519,22 @@ class Assistant:
                 answer = act()
                 if answer is not None:
                     self.answer(answer)
+                    self.did.append(task.text)
                     return True
+            if task.thought.act and not self.stopped.is_set() and not (self.brain and self.brain.consent.pending):
+                answer = self.step(task.thought)
+                if answer is not None:
+                    self.answer(answer)
+                    self.did.append(task.text)
+                    return True
+                text += direct.note()
         except Exception:
             log.exception("instant")
         if self.stopped.is_set():
             return True
+        if self.did:                              # or "לא, את השני" would mean nothing to it
+            text += "\n[המערכת: מאז הפעם הקודמת כבר בוצע בלעדיך, לפי מה שאמר: " + " | ".join(d[:120] for d in self.did[-5:]) + "]"
+            self.did = []
         if not self.brain:
             self.load_brain()
         brain = self.brain
@@ -469,6 +550,27 @@ class Assistant:
             self.answer(answer)
         return True
 
+    def step(self, thought):
+        """One simple step. None = it didn't work out: the brain takes over."""
+        from sigi.screen import STOP, screen
+        with self.turn:
+            if self.stopped.is_set():
+                return ""
+            STOP.clear()                          # of an older stop
+        act, arg = thought.act, thought.arg
+        ui.state("working")
+        overlay.clear()
+        if self.brain:
+            self.brain.marks = []
+        if act == "TYPE":
+            return direct.put(arg)
+        if act == "PRESS":
+            return direct.press(arg)
+        if act == "KEY":
+            screen.act("key", {"text": KEYS[arg]})
+            return ""
+        return "" if (apps.open_app if act == "OPEN" else apps.open_website)(arg).get("ok") else None
+
     def answer(self, text):
         """Written in the box, long enough to be read. Nobody waits for it: he can talk over it."""
         if not text:
@@ -476,6 +578,7 @@ class Assistant:
         command = self.brain.consent.command() if self.brain else ""
         text = f"{text} {command}".strip()        # he approves the command itself, not its description
         ui.say("sigi", text)
+        self.meant.note("sigi", text)
         now = time.monotonic()
         self.last = max(self.last, now + reading(text))
         self.asked = now if text.endswith("?") or command or self.brain and self.brain.consent.pending else 0.0

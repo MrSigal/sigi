@@ -39,6 +39,7 @@ SAY = {
     "form": "תמלא את הטופס עם הפרטים של דנה", "add1": "ואחרי זה תסמן שאני מסכים", "add2": "ותבחר בצבע כחול",
     "notes": "תמלא את ההערות בשם של המנהל", "fix": "לא, תרשום שם רועי", "long": "תעבור על כל העמוד ותבדוק אותו", "stop": STOP,
     "ask": "מי כתב את התקווה", "ask2": "ובאיזו שנה הוא נולד", "other": "אמא אני כבר בא לאכול", "tv": "ועכשיו נעבור לתחזית מזג האוויר למחר",
+    "free": "היינו שם שלושה ימים עם כל המשפחה", "wish": "אני רוצה לשמור את זה", "aside": "אחי אני כבר בא אליך",
     "once": "היי סיגי תפתח מחשבון", "thanks": THANKS,
 }
 results, story, page, utterances = [], [], [], {}
@@ -215,6 +216,16 @@ class Server(http.server.BaseHTTPRequestHandler):
             if body["what"] == "click":
                 note("page", f"click {body['id']}")
             return self.send("text/plain", b"")
+        if not body.get("stream"):                              # the quick mind
+            q = body["messages"][0]["content"]
+            new = q.split("New sentence: ")[1].split("\n")[0]
+            line = "OTHER" if re.search("אחי|אמא", new) else "TYPE " + SAY["free"] if "ימים" in new and "cursor: none" not in q else \
+                "PRESS שמור" if "לשמור" in new and "שמור" in q.split("Can be pressed: ")[1].split("\n")[0].split(" ; ") else "SIGI"
+            note("quick", f"{line} | " + " | ".join(x[:160] for x in q.split("\n") if x.startswith(("Window", "Field", "Can", "New"))))
+            time.sleep(0.45)
+            return self.send("application/json", json.dumps({"id": "q", "type": "message", "role": "assistant", "model": body["model"],
+                "content": [{"type": "text", "text": line}], "stop_reason": "end_turn", "stop_sequence": None,
+                "usage": {"input_tokens": 900, "output_tokens": 3}}).encode())
         n, step = self.claude.next(body)
         note("asked", f"#{n}")
         time.sleep(random.uniform(1.0, 1.9))
@@ -383,6 +394,37 @@ def play(app, room, clips):
         photo("4-pressed")
         rest()
 
+    @check("types without being told to")
+    def _():
+        W.bring(pad)
+        W.act("key", text="ctrl+a")
+        W.act("key", text="Delete")
+        time.sleep(0.3)
+        end = say("free")
+        got = until(pad_text, lambda t: bare(t) == SAY["free"], 6)
+        assert bare(got) == SAY["free"], f"{got!r}"
+        rest()
+        return f"seen {(time.time() - end) * 1000:.0f} ms after his word"
+
+    @check("presses what he means")
+    def _():
+        W.bring(edge)
+        time.sleep(0.8)
+        t = time.time()
+        end = say("wish")
+        assert until(lambda: events(t), ["save"], 6) == ["save"], events(t)
+        took = [e[0] for e in Server.events if e[0] >= t and e[1] == "click"][0] - end
+        rest()
+        return f"clicked {took * 1000:.0f} ms after his word"
+
+    @check("a word to a friend")
+    def _():
+        t = time.time()
+        say("aside")
+        time.sleep(3)
+        assert not [e for e in story if e[0] >= t and e[1] in ("route", "claude", "asked")] and not events(t), "it was taken for an order"
+        photo("4b-friend")
+
     @check("dictation, three sentences")
     def _():
         W.bring(pad)
@@ -472,7 +514,8 @@ def play(app, room, clips):
         time.sleep(2)
         assert not [e for e in story if e[0] >= t and e[1] in ("route", "claude")], "the television was taken for him"
         say("other")
-        assert until(lambda: any(e[1] == "answers" and "IGNORE" in e[2] and e[0] >= t for e in story), True, 12), "it was not asked"
+        time.sleep(3)
+        assert not [e for e in story if e[0] >= t and e[1] in ("route", "claude", "asked")], "it was taken for an order"
         rest()
         time.sleep(1)
         photo("14-not-for-him")
@@ -549,9 +592,9 @@ def main():
     W.resolution(1920, 1080)
 
     class Watched(A.Assistant):
-        def route(self, text, alternatives=(), how="typed", at=None):
+        def route(self, text, alternatives=(), how="typed", at=None, *more):
             note("route", f"{text}|{how}|{' / '.join(alternatives)}")
-            super().route(text, alternatives, how, at)
+            super().route(text, alternatives, how, at, *more)
 
         def do(self, task):
             try:

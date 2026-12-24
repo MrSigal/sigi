@@ -237,3 +237,34 @@ def test_his_words_and_the_work_are_on_the_screen_together(sim):
     live = [c for c in calls[first:] if c[0] == "hearing" and c[1].startswith("ותגיד")]
     assert len(live) >= 2 and sum(c[0] == "action" for c in calls[first:]) == 2
     assert not any(c in (("state", "idle"), ("state", "listening")) for c in calls[first:calls.index(live[-1])])
+
+
+def quick(sim, rule):
+    """A quick mind that answers after 0.5 s (of that life): rule(new sentence) -> its line."""
+    def create(**k):
+        q = k["messages"][0]["content"]
+        time.sleep(0.5 / FAST)
+        return types.SimpleNamespace(content=[types.SimpleNamespace(text=rule(q.split("New sentence: ")[1].split("\n")[0]))],
+                                     usage=types.SimpleNamespace(input_tokens=1, output_tokens=1))
+    sim.claude.create = create
+
+
+def test_talk_with_others_never_reaches_the_work(sim):
+    quick(sim, lambda t: "SIGI" if "תפתח" in t else "OTHER")
+    sim.play((1.0, "היי סיגי תפתח את המייל", 1.8), (4.5, "אחי אני כבר בא אליך", 1.4), (7.5, "ותפתח גם את היומן", 1.4), (11.0, "איזה יום ארוך היה", 1.4),
+             plan=lambda w, n: [("think", 6.0), ("x", "OK")] if n == 1 else [("x", "OK")])
+    assert until(lambda: len(sim.claude.asked) == 2, 4) and until(idle(sim), 6)
+    assert texts(sim) == ["תפתח את המייל", "ותפתח גם את היומן"] and len(sim.claude.asked) == 2
+    assert not any("אחי" in str(c) or "ארוך" in str(c) for c in sim.claude.asked) and ("js", "waiting", 2) not in sim.page.calls
+
+
+def test_a_simple_step_is_done_without_the_brain_and_sooner(sim, monkeypatch):
+    done = []
+    monkeypatch.setattr(A.direct, "scene", lambda: {"field": "x", "names": []})
+    monkeypatch.setattr(A.direct, "put", lambda t: done.append((sim.now(), t)) or "")
+    quick(sim, lambda t: "TYPE" if "קורה" in t else "OPEN discord")
+    monkeypatch.setattr(A.apps, "open_app", lambda n: done.append((sim.now(), n)) or {"ok": True})
+    sim.play((1.0, "היי סיגי היי אחי מה קורה", 1.8), (5.0, "אני רוצה לדבר עם החברים", 1.5))
+    assert until(lambda: len(done) == 2, 3), (done, sim.routed, sim.claude.asked)
+    assert [d for _, d in done] == ["היי אחי מה קורה", "discord"] and not sim.claude.asked
+    assert done[0][0] - 2.8 < 1.4 and done[1][0] - 6.5 < 1.4
