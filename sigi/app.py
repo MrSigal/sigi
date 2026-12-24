@@ -13,7 +13,7 @@ import threading
 import time
 from concurrent.futures import Future
 
-from sigi import apps, core, system
+from sigi import apps, core, direct, system
 from sigi.core import BACKGROUND_START, CFG, HERE, OS, VERSION, clean_value, log, save_config
 from sigi.ears import Ears
 from sigi.overlay import HOLD, overlay
@@ -85,6 +85,7 @@ class Assistant:
         """Everything ends now, also what was waiting its turn. (The reason is always set before the wake-up: see hear.)"""
         self.halt.set()
         self.stopped.set()
+        direct.stop()
         self.called.clear()
         self.text_q, self.late = queue.Queue(), queue.Queue()
         if self.phase in ("idle", "hearing", "learning"):
@@ -176,6 +177,7 @@ class Assistant:
     def warm(self):
         """Open the connections while he is still talking."""
         self.speaker.warm()
+        direct.warm()
         if self.brain and CFG.get("anthropic_api_key") and time.monotonic() - self._warm_at > 60:
             self._warm_at = time.monotonic()
             threading.Thread(target=self.brain.warm, daemon=True, name="warm").start()
@@ -223,6 +225,16 @@ class Assistant:
         """What to say about it: "" = nothing, None = it wasn't meant for him."""
         was, self.follow = self.follow, float(CFG.get("follow_up_seconds", 8.0))
         try:
+            if direct.mine(text) and not self.stopped.is_set():
+                ui.state("working")
+                overlay.clear()
+                from sigi.screen import STOP
+                STOP.clear()                      # of an older stop
+                if (answer := direct.handle(text)) is not None:
+                    if self.brain:
+                        self.brain.consent.pending, self.brain.marks = None, []
+                    self.follow = max(self.follow, 90.0 if direct.mode.is_set() else QUESTION if answer.endswith("?") else 0)
+                    return answer
             act = apps.instant(text)
             if act and not self.stopped.is_set():
                 if self.brain:
@@ -240,7 +252,7 @@ class Assistant:
         if not self.brain:
             self.load_brain()
         with self.beside("follow_work", self.heard_working):
-            answer = self.brain.ask(text, self.stopped.is_set)
+            answer = self.brain.ask(text + direct.note(), self.stopped.is_set)
         if self.brain.error == "no_key":
             ui.settings()
         if self.brain.marks:
@@ -354,7 +366,7 @@ class Assistant:
                 and (self.ears.level_of(pcm) < ref * SURELY or not voice_id.allowed(pcm, True)):
             log.info("a yes, but not surely his")
             return False
-        return bool(NEXT.search(plain(text))) or not waiting or bool(apps.instant(text))
+        return bool(NEXT.search(plain(text))) or not waiting or direct.mine(text) or bool(apps.instant(text))
 
     def unclear(self):
         """He did speak just now, but no words came out of it."""
