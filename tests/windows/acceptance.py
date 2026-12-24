@@ -600,6 +600,7 @@ def notepad_tests(edge):
     @check("save dialog: a Hebrew name and Enter")
     def _():
         bring(note[0])
+        look(opening=True)                        # it is still coming back from "show the desktop"; the brain looks first too
         types(MIXED)
         act("key", text="ctrl+s")
         wait_front({"#32770"})
