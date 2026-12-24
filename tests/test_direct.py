@@ -179,7 +179,7 @@ def test_dictation(pad):
 
 def test_a_line_in_two_languages(pad, monkeypatch):
     """Browsers tell such a line in another order."""
-    monkeypatch.setattr(D, "_where", lambda: (7, D.Field("text", " ".join(reversed(pad.text.split())), "", None)))
+    monkeypatch.setattr(D, "_where", lambda: (7, D.Field("text", " ".join(reversed(pad.text.split())), "", pad.text)))
     D.handle("תקליד שלום Hello")
     D.handle("תקליד עולם גדול")
     assert pad.text == "שלום Hello עולם גדול"
@@ -188,13 +188,15 @@ def test_a_line_in_two_languages(pad, monkeypatch):
     assert pad.text == "שלום Hello"
 
 
-def test_a_program_that_tells_nothing(pad):
+def test_a_program_that_tells_nothing(pad, monkeypatch):
     pad.tells = False
     D.handle("תקליד שלום")
     D.handle("תקליד עולם")
     assert pad.text == "שלום עולם"
     D.handle("תמחק את זה")
     assert pad.text == "שלום"
+    monkeypatch.setattr(D, "_last_input", lambda: 5)      # he pressed something himself since
+    assert D.handle("תמחק את זה") is None and pad.text == "שלום"
 
 
 def test_nowhere_to_type(pad):

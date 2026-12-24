@@ -74,6 +74,9 @@ for n in (0,1500):
 subprocess.Popen("explorer.exe C:\\Windows"); time.sleep(4); print("== explorer", pc.front())
 do("תקליד שלום",...,None); do("תלחץ על System32",...); do("תלחץ על View",...); time.sleep(.5); do("תלחץ על Details",...); do("תלחץ על Desktop",...)
 os.startfile("ms-settings:display"); time.sleep(6); print("== settings", pc.front())
-do("תלחץ על Bluetooth & devices",...); time.sleep(1.5); do("תלחץ על בלוטות",...); do("תלחץ על Personalization",...); time.sleep(1.5); do("תבחר Colors",...); time.sleep(1.5); do("תלחץ על Back",...)
+do("תלחץ על Bluetooth & devices",...); time.sleep(1.5); do("תלחץ על בלוטות",...); do("תלחץ על Personalization",...); time.sleep(1.5)
+def names():
+    i,m=D._automation(); f=i.ElementFromHandle(pc.front()[0]).FindAllBuildCache(4,D._uia["seen"],D._uia["cache"]); return [(f.GetElement(n).CachedName,f.GetElement(n).CachedControlType) for n in range(f.Length)]
+print(D._ask_windows(names,3)); do("תבחר Colors",...); time.sleep(1.5); do("תלחץ על Back",...)
 subprocess.Popen("cmd.exe",creationflags=16); time.sleep(2); raise_("cmd"); print("== cmd",pc.front()); do("תקליד dir",...,D._NO["terminal"])
 print("BAD",bad[0]); os._exit(0)

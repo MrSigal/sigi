@@ -18,6 +18,7 @@ from sigi.core import OS, log
 mode = threading.Event()
 ON = "מקליד כל מה שתגיד. לסיום: סיימתי להקליד"
 
+_ours = 0                               # the last input that came from here
 _typed = []                             # what was typed here, newest last: [window, text, when]
 _pending = None                         # a risky press that waits for his "כן": (what to do, when)
 _note = ""                              # for the brain, when it has to take over
@@ -375,14 +376,25 @@ def _mixed(t):
     return bool(re.search(r"[א-ת]", t) and re.search(r"[A-Za-z0-9]", t))
 
 
-def _after(f, t):
-    """Is the caret right after the text we typed last (t = its note)?"""
-    mine_, before = _plain(t[1]), f.before
-    if before is None and f.whole is None:
-        return time.monotonic() - t[2] < 60
-    if any(x is not None and x.endswith(mine_[-300:]) for x in (before, f.whole if before is None or _mixed(before) else None)):
+def _last_input():
+    """When Windows last got a key or a mouse move, his or ours."""
+    if OS != "Windows":
+        return 0
+    import ctypes
+    info = (ctypes.c_uint32 * 2)(8, 0)
+    ctypes.windll.user32.GetLastInputInfo(info)
+    return info[1]
+
+
+def _after(f, t, sure=False):
+    """Is the caret right after the text we typed last (t = its note)? sure: only when nothing could have moved it."""
+    typed, before = _plain(t[1])[-300:], f.before
+    if before is None:
+        near = f.whole is None or f.whole.endswith(typed)
+        return near and (_last_input() == _ours if sure else time.monotonic() - t[2] < 60)
+    if before.endswith(typed) or before.rstrip() and before.rstrip() == before and before.endswith(typed.rstrip()):      # (a page hides a space at the end)
         return True
-    return before is not None and _mixed(before) and time.monotonic() - t[2] < 60 and set(mine_[-300:].split()) <= set(re.split(r"\s+", before))
+    return _mixed(f.whole or before) and _last_input() == _ours
 
 
 def _text_at(e, m):
@@ -467,7 +479,7 @@ _NO = {"password": "זה שדה של סיסמה. אותו תמלא אתה.", "te
 
 
 def _type(ops):
-    global _note
+    global _note, _ours
     from sigi.screen import STOP, Stopped, screen
     hwnd, f = _where()
     if f and f.kind in _NO:
@@ -495,6 +507,7 @@ def _type(ops):
         why = "password" if "password" in str(e) else "terminal" if "terminal" in str(e) or "command" in str(e) else ""
         return _NO[why] if why else "משהו השתבש באמצע ההקלדה." if done else None
     finally:
+        _ours = _last_input()
         if done:
             _typed.append([hwnd, done, time.monotonic()])
             del _typed[:-20]
@@ -503,7 +516,7 @@ def _type(ops):
 
 def _erase(what, sure=False):
     """last = what was dictated last (or what he has marked), word, all. Only in a text field."""
-    global _pending
+    global _pending, _ours
     from sigi.screen import screen
     hwnd, f = _where()
     if not f or f.kind != "text":
@@ -513,7 +526,7 @@ def _erase(what, sure=False):
         if f.whole == "":
             return ""
         same = lambda t: sorted(_plain(t).replace("\n", "").replace(" ", ""))
-        if not sure and (f.whole is None or same(f.whole) != same("".join(t[1] for t in mine_))):      # it isn't only what was dictated now
+        if not sure and (f.whole is None or all(same(f.whole) != same("".join(t[1] for t in mine_[k:])) for k in range(len(mine_)))):      # it isn't only what was dictated now
             _pending = (lambda: _erase("all", True)), time.monotonic()
             return "למחוק את כל הטקסט?"
         screen.act("key", {"text": "ctrl+a"})
@@ -523,10 +536,12 @@ def _erase(what, sure=False):
     if f.chosen and what == "last":
         screen.act("key", {"text": "BackSpace"})
         return ""
-    follows = bool(mine_) and _after(f, mine_[-1])
+    follows = bool(mine_) and _after(f, mine_[-1], sure=True)
     if what == "word":
-        text = mine_[-1][1] if follows and (f.before is None or _mixed(f.before)) else f.before
-        if text is None or text is f.before and _mixed(text):
+        text, mixed = f.before, _mixed(f.whole or f.before or "")
+        if text is None or mixed:
+            text = "".join(t[1] for t in mine_) if follows else None
+        if text is None:
             screen.act("key", {"text": "ctrl+BackSpace"})
             _typed[:] = [t for t in _typed if t[0] != hwnd]
             return ""
@@ -538,6 +553,7 @@ def _erase(what, sure=False):
     n = len(gone)
     if n:
         _back(gone)
+        _ours = _last_input()
         while n and mine_:                               # keep the notes true
             t = mine_.pop()
             cut = min(n, len(t[1]))
@@ -663,7 +679,7 @@ def _find(hwnd, names, kinds):
     """On the UI Automation thread: (control or None, all that fit, "" | "off" | "covered" | "on")."""
     from ctypes import wintypes as w
     i, m = _automation()
-    end = time.monotonic() + SEARCH
+    began = time.monotonic()
     while True:
         for h in _layers(hwnd):                          # an open menu comes before what is under it
             rows = []
@@ -676,7 +692,7 @@ def _find(hwnd, names, kinds):
             one, fits = choose(rows, names, kinds)
             if fits:
                 break
-        if fits or time.monotonic() > end - 0.2:         # a page that nobody asked before is still empty: once more
+        if fits or time.monotonic() - began > 0.15:      # a page that nobody asked before is still empty: once more
             break
         time.sleep(0.08)
     if not one:
