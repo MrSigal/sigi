@@ -34,7 +34,7 @@ OTHER
 TYPE
  his words are the text itself, for the field with the cursor: a message in a chat, a search, a line of a document, a name in a form. Only if there is a field with the cursor.
 TYPE <text>
- the same, when only a part of the sentence is the text, or a word was clearly misheard. Only his own words; never add or improve.
+ the same, when only a part of the sentence is the text, or when a word was misheard and doesn't make sense there: write the sentence as he surely said it, with the help of "may also have been" ("עם קהל המשפחה" -> "עם כל המשפחה"). Only his own words; never add, answer or improve.
 PRESS <name>
  he means one thing from the list: he says its name, or what pressing it does ("תשמור" -> PRESS שמירה, "לדף הבא" -> PRESS Next). Copy the name exactly from the list.
 OPEN <program>

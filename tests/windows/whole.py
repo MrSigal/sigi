@@ -219,7 +219,7 @@ class Server(http.server.BaseHTTPRequestHandler):
         if not body.get("stream"):                              # the quick mind
             q = body["messages"][0]["content"]
             new = q.split("New sentence: ")[1].split("\n")[0]
-            line = "OTHER" if re.search("אחי|אמא", new) else "TYPE" if "ימים" in new and "cursor: none" not in q else \
+            line = "OTHER" if re.search("אחי|אמא", new) else "TYPE " + SAY["free"] if "ימים" in new and "cursor: none" not in q else \
                 "PRESS שמור" if "לשמור" in new and "שמור" in q.split("Can be pressed: ")[1].split("\n")[0].split(" ; ") else "SIGI"
             note("quick", f"{line} | " + " | ".join(x[:160] for x in q.split("\n") if x.startswith(("Window", "Field", "Can", "New"))))
             time.sleep(0.45)
