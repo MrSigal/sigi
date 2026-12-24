@@ -26,7 +26,14 @@ class Stopped(Exception):
 
 def wait(sec):
     """Sleep that ends at once, with Stopped, when he says stop."""
-    if STOP.wait(max(0.0, sec)):
+    end = time.monotonic() + sec
+    while sec > 0.05 and not STOP.is_set():                 # an Event is only looked at every 16 ms on Windows
+        STOP.wait(sec - 0.03)
+        sec = end - time.monotonic()
+    while sec > 0 and not STOP.is_set():                    # sleep() is exact
+        time.sleep(min(sec, 0.01))
+        sec = end - time.monotonic()
+    if STOP.is_set():
         raise Stopped()
 
 
@@ -393,6 +400,37 @@ def uia_call(fn, timeout=25, stoppable=False):
                 raise
 
 
+def _ask_focus():
+    import uiautomation as auto
+    c = auto.GetFocusedControl()
+    if not c:
+        return ""
+    if "xterm" in (c.ClassName or ""):                      # the terminal inside VS Code or a web page
+        return "terminal"
+    if c.IsPassword:
+        return "password"
+    kind = c.ControlTypeName
+    if kind in ("EditControl", "ComboBoxControl", "SpinnerControl"):
+        return "field"
+    web = c.FrameworkId in ("Chrome", "Gecko")
+    if kind == "DocumentControl" and not web:               # Word, the new Notepad
+        return "field"
+    try:
+        if not c.GetValuePattern().IsReadOnly:
+            return "field"
+    except Exception:
+        pass
+    return "asleep" if kind in ("PaneControl", "WindowControl") and (c.ClassName or "").startswith("Chrome_") else ""
+
+
+def _wake():
+    """Ask once, ahead of time: browsers start to answer such questions only after the first one."""
+    try:
+        _ask_focus()
+    except Exception:
+        pass
+
+
 READ_MAX = 10_000                        # characters of a window that Claude gets
 
 
@@ -481,7 +519,7 @@ COMMAND = re.compile(r"""^\W*(?:[^"]*[\\/])?(?:cmd|powershell(?:_ise)?|pwsh|wscr
     bitsadmin|curl|wsl|bash|schtasks|wmic|reg|forfiles|conhost|wt|%comspec%)(?:\.exe)?["']?\s+\S      # a shell with orders
     |^[^"]*\.(?:exe|com|bat|cmd|ps1|vbs|hta|msi)["']?\s+[/-]|^\W*"[^"]*\.(?:exe|com|bat|cmd|ps1|vbs|hta|msi)"\s+\S
     |^\s*["']?\\\\""", re.I | re.X)                              # the last one: a file on another computer
-SCRIPT = re.compile(r"\s*(?:javascript|vbscript):|\s*data:text/html", re.I)       # code in the address bar
+SCRIPT = re.compile(r"\s*(?:javascript|vbscript):(?=.*[(=;`])|\s*data:text/html", re.I | re.S)       # code in the address bar
 OK = [{"type": "text", "text": "OK"}]
 
 
@@ -530,6 +568,7 @@ class Shot:
 class Screen:
     LONG_EDGE, PIXELS = 1568, 1_150_000     # a bigger picture is slower, and Claude would shrink it and miss with the mouse
     WRITE_MAX = 120                         # longer text is pasted
+    FIELD_WAIT = 0.6                        # how long after a click a text field may still appear
     PASTE_READ = 0.8                        # how long a program gets to read the clipboard before he gets his own back
 
     def __init__(self, pc=None):
@@ -537,6 +576,8 @@ class Screen:
         self.view = None                    # (left, top, x scale, y scale, width, height) of the picture Claude saw last
         self.seen = None                    # that picture itself
         self.acted = 0.0                    # when the last mouse or keyboard action ended
+        self._clicked = -9.0                # when the last click ended
+        self._woke, self._mute = None, None # the question sent ahead to the browser; a window that never answers
         self._down = {}                     # what we hold down right now: ("key", vk) / ("button", name)
         self._aside = False                 # the box is hidden because a click goes under it
         self._mine = None                   # (his clipboard, our clipboard number, when it was put there)
@@ -583,8 +624,8 @@ class Screen:
         """The monitor he uses, as Claude gets it. From now on at() speaks of this picture."""
         if shot is None:
             shot = self._grab()
-        if OS == "Windows" and _pool is None:
-            _uia_pool().submit(int)                         # loading it takes a moment: ready before the first typing
+        if OS == "Windows" and (self._woke is None or self._woke.done()):
+            self._woke = _uia_pool().submit(_wake)          # it takes a moment: ready before the first typing
         w, h = shot.img.size
         k = min(1.0, self.LONG_EDGE / max(w, h), math.sqrt(self.PIXELS / (w * h)))
         size = max(1, int(w * k)), max(1, int(h * k))
@@ -762,8 +803,31 @@ class Screen:
 
     def _no_command(self, text=None):
         """Start, the Run box and the address of a folder are terminals too. text None: what is written there now."""
-        if self.pc.front()[2] in SHELL and COMMAND.search(self._focused_text() if text is None else text):
+        if self.pc.front()[2] in SHELL and COMMAND.search(self._focused_text() if text is None else text) \
+                and not self._only_a_name():
             raise RuntimeError("Running a command this way is blocked. Use run_powershell, which asks the user first.")
+
+    @staticmethod
+    def _only_a_name():
+        """A file that is being renamed or saved may be called anything."""
+        if OS != "Windows":
+            return False
+
+        def ask():
+            import uiautomation as auto
+            c = auto.GetFocusedControl()
+            for _ in range(3):
+                c = c and c.GetParentControl()
+                if c and (c.ControlTypeName in ("ListItemControl", "DataItemControl", "TreeItemControl")
+                          or c.AutomationId == "FileNameControlHost"):
+                    return True
+            return False
+        try:
+            return uia_call(ask, 1.5, stoppable=True)
+        except Stopped:
+            raise
+        except Exception:
+            return False
 
     @staticmethod
     def _focused_text():
@@ -782,33 +846,40 @@ class Screen:
             return ""
 
     def _no_password(self):
-        there = self._in_password()
-        if there == "terminal":
-            self._no_terminal("ConsoleWindowClass")
-        if there:
-            raise RuntimeError("This is a password field. Never type into it - ask the user to fill it in.")
+        """Never into a password field. After a click it also waits a moment for the field: many open late, and a browser
+        that nobody asked before needs some time to say what is in it."""
+        start = time.monotonic()
+        while True:
+            there = self._focus()
+            if there == "terminal":
+                self._no_terminal("ConsoleWindowClass")
+            if there == "password":
+                raise RuntimeError("This is a password field. Never type into it - ask the user to fill it in.")
+            if there == "busy":
+                raise RuntimeError("The program is busy and does not say where the text would go. Wait 2 seconds and try again.")
+            now = time.monotonic()
+            asleep = there == "asleep" and self.pc.front()[0] != self._mute
+            if there == "field" or not (now - self._clicked < self.FIELD_WAIT or asleep and now - start < 1.5):
+                if asleep:
+                    self._mute = self.pc.front()[0]         # it never answers: don't wait for it again
+                return
+            wait(0.03)
 
     @staticmethod
-    def _in_password():
+    def _focus():
+        """What has the keyboard: "password", "terminal", "field", "asleep" (a browser that has not looked yet), "busy" or ""."""
         if OS != "Windows":
-            return False
-
-        def ask():
-            import uiautomation as auto
-            c = auto.GetFocusedControl()
-            if c and "xterm" in (c.ClassName or ""):        # the terminal inside VS Code or a web page
-                return "terminal"
-            return bool(c and c.IsPassword)
+            return "field"
         try:
             _uia_pool()
-            return uia_call(ask, 1.5 if _pool_ready.is_set() else 8, stoppable=True)
+            return uia_call(_ask_focus, 2.5 if _pool_ready.is_set() else 8, stoppable=True)
         except TimeoutError:
-            return True                                     # not sure: better not to type
+            return "busy"                                   # not sure: better not to type
         except Stopped:
             raise
         except Exception as e:
             log.warning("password check: %s", type(e).__name__)
-            return False
+            return ""
 
     # ------------------------------------------------ actions
     ACTIONS = {"left_click": ("left", 1), "right_click": ("right", 1), "middle_click": ("middle", 1),
@@ -830,6 +901,7 @@ class Screen:
                 return (do(a, *self.ACTIONS[name]) if name in self.ACTIONS else do(a)) or OK
         finally:
             self.acted = time.monotonic()
+            self._clicked = self.acted if name in self.ACTIONS else -9.0
             if not self._down:
                 self._come_back()
 
@@ -955,7 +1027,7 @@ class Screen:
             self.pc.write(chord[0])
             return
         with self._holding(chord):
-            time.sleep(0.01)
+            time.sleep(0.08 if chord[-1] == "tab" and "alt" in chord else 0.01)     # the list of windows misses a quicker one
 
     def _do_key(self, a):
         presses = chords(a["text"])

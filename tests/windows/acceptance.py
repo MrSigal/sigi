@@ -120,6 +120,7 @@ def imports():
     from sigi import screen as S
     from sigi.overlay import overlay
     from sigi.ui import ui
+    if os.environ.get("NOWAKE"): S._wake = int
     screen, u = S.screen, ctypes.WinDLL("user32")
     P, I = ctypes.c_void_p, ctypes.c_int
     for name, res, args in (("GetForegroundWindow", P, []), ("LoadKeyboardLayoutW", P, [ctypes.c_wchar_p, I]),
@@ -329,8 +330,8 @@ def edge_tests():
         x0, y0, k = origin
         return model(x0 + (l + w * fx) * k, y0 + (t + hh * fy) * k)
 
-    def value(name):
-        return web.js({"chat": "$('chat').innerText", "own": "own"}.get(name, f"$('{name}').value"))
+    def value(name):                                        # (a browser counts an empty line in such a box twice)
+        return web.js({"chat": "$('chat').innerText.replace(/\\n\\n\\n/g, '\\n\\n')", "own": "own"}.get(name, f"$('{name}').value"))
 
     def types(name, text, settled=True):
         """Click a field and write at once, both in the same answer of Claude."""
@@ -345,6 +346,12 @@ def edge_tests():
         calibrate()
         web.js("clean()")
         act("left_click", coordinate=at("secret"))
+        t0 = time.monotonic()
+        def desc(auto):
+            c = auto.GetFocusedControl()
+            return c and (c.ControlTypeName, c.ClassName, c.FrameworkId, c.IsPassword, c.Name[:20], S._ask_focus())
+        for _ in range(12):
+            print("DEBUG", round(time.monotonic() - t0, 2), uia(desc)); time.sleep(.1)
         try:
             act("type", text="abc")
         except RuntimeError as e:
@@ -380,9 +387,9 @@ def edge_tests():
             same(until(lambda: value("area"), MIXED * 2), MIXED * 2, "ctrl+a c v")
             act("key", text="ctrl+z")
             same(until(lambda: value("area"), MIXED), MIXED, "ctrl+z")
-            act("key", text="shift+Home")
+            act("key", text="ctrl+shift+Home")
             act("key", text="BackSpace")
-            same(until(lambda: value("area"), ""), "", "shift+Home, BackSpace")
+            same(until(lambda: value("area"), ""), "", "ctrl+shift+Home, BackSpace")
             act("type", text="א\tב")
             act("key", text="shift+Tab")
             act("key", text="Return")

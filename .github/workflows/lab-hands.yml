@@ -22,6 +22,7 @@ jobs:
       - name: accept
         env:
           SIGI_LAB: "1"
+          NOWAKE: "1"
         run: python tests/windows/acceptance.py
       - if: always()
         shell: pwsh
