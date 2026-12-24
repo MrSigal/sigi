@@ -32,6 +32,7 @@ class Pc:
 
     def front(self):            return 77, "חלון", self.kind
     def kind_at(self, x, y):    return self.kind
+    def listening(self):        return True
     def monitor(self):          return self.box
     def cursor(self):           return self.pos
     def is_down(self, vk):      return vk in self.his_keys
@@ -333,7 +334,7 @@ def test_type_tab_goes_to_the_next_field(lab, monkeypatch):
     s.act("type", {"text": "a\tb"})
     assert pc.did == [("write", "a"), ("key", 9, True), ("key", 9, False), ("write", "b")]
     pc.did.clear()
-    monkeypatch.setattr(s, "_in_password", lambda: ("key", 9, False) in pc.did)     # the next field is a password
+    monkeypatch.setattr(s, "_focus", lambda: "password" if ("key", 9, False) in pc.did else "field")     # the next field is a password
     with pytest.raises(RuntimeError, match="password"):
         s.act("type", {"text": "user\tsecret"})
     assert pc.typed() == "user"
@@ -366,7 +367,7 @@ def test_clipboard_he_changed_is_left_alone(lab):
                                     ("key", {"text": "shift+Insert"}), ("hold_key", {"text": "a"})])
 def test_password_field(lab, monkeypatch, name, a):
     s, pc = lab()
-    monkeypatch.setattr(s, "_in_password", lambda: True)
+    monkeypatch.setattr(s, "_focus", lambda: "password")
     with pytest.raises(RuntimeError, match="password"):
         s.act(name, a)
     assert not pc.did
@@ -381,7 +382,56 @@ def test_password_check_unsure_means_no(monkeypatch):
     def hangs(*a, **k):
         raise TimeoutError
     monkeypatch.setattr(S, "uia_call", hangs)
-    assert S.Screen._in_password()
+    assert S.Screen._focus() == "busy"
+
+
+def test_waits_for_a_field_that_opens_after_the_click(lab, monkeypatch):
+    s, pc = lab()
+    asked, answers = [], ["", "asleep", "field"]
+    monkeypatch.setattr(s, "_focus", lambda: asked.append(1) or answers[min(len(asked), len(answers)) - 1])
+    s.act("left_click", {"coordinate": [50, 50]})
+    s.act("type", {"text": "ab"})
+    assert len(asked) == 3 and pc.typed() == "ab"
+    answers[:] = ["", "", "password"]                                          # the browser woke up: it is a password after all
+    asked.clear()
+    s.act("left_click", {"coordinate": [50, 50]})
+    with pytest.raises(RuntimeError, match="password"):
+        s.act("type", {"text": "cd"})
+    answers[:] = ["asleep"]                                                     # never wakes: waited for once
+    s.FIELD_WAIT = 0
+    s.act("type", {"text": "ef"})
+    t = time.monotonic()
+    s.act("type", {"text": "gh"})
+    assert time.monotonic() - t < 0.5 and pc.typed() == "abefgh"
+
+
+def test_alt_tab_waits_for_the_other_window(lab, monkeypatch):
+    s, pc = lab()
+    fronts = [(77, "", "Notepad")] * 6 + [(5, "", "XamlExplorerHostIslandWindow"), (88, "", "Chrome_WidgetWin_1")]
+    monkeypatch.setattr(pc, "front", lambda: fronts.pop(0) if len(fronts) > 1 else fronts[0])
+    s.act("key", {"text": "alt+Tab"})
+    assert len(fronts) == 1 and pc.keys() == [(18, True), (9, True), (9, False), (18, False)]
+
+
+def test_waits_until_the_window_has_the_keyboard(lab, monkeypatch):
+    s, pc = lab()
+    left = [False, False, True]
+    monkeypatch.setattr(pc, "listening", lambda: left.pop(0))
+    s.act("type", {"text": "a"})
+    assert not left and pc.typed() == "a"
+    monkeypatch.setattr(pc, "listening", lambda: False)                        # a game: only the first time
+    s.act("key", {"text": "a"})
+    t = time.monotonic()
+    s.act("key", {"text": "a"})
+    assert time.monotonic() - t < 0.25 and s._deaf == 77
+
+
+def test_harmless_texts_are_not_blocked(lab, monkeypatch):
+    s, pc = lab()
+    s.act("type", {"text": "javascript: the good parts"})
+    pc.kind = "CabinetWClass"
+    monkeypatch.setattr(s, "_only_a_name", lambda: True)                       # a file being renamed
+    s.act("type", {"text": "curl notes 2"})
 
 
 @pytest.mark.parametrize("name", ["type", "key", "hold_key"])
@@ -608,7 +658,7 @@ def test_run_box_scripts_and_terminal_paste(lab, monkeypatch):
         s.act("right_click", {"coordinate": [5, 5]})
     assert not [d for d in pc.did if d[0] != "move"]
     pc.kind = "Chrome_WidgetWin_1"                                            # the terminal inside VS Code
-    monkeypatch.setattr(s, "_in_password", lambda: "terminal")
+    monkeypatch.setattr(s, "_focus", lambda: "terminal")
     with pytest.raises(RuntimeError, match="terminal"):
         s.act("type", {"text": "ls"})
     assert S.writes(["ctrl", "shift", "v"])

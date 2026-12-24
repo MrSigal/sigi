@@ -9,7 +9,7 @@ from sigi import app as A, brain as B, screen as S
 from sigi.core import CFG, DEFAULTS
 from sigi.ears import Ears
 from test_screen import Box, Pc, Pen
-from test_threads import Claude, Quiet, Room, Voice, aside, until
+from test_threads import Claude, Quiet, Room, answers, run, until
 
 LONG = ("wait", 9.0)                              # the answer is still being written
 
@@ -36,25 +36,6 @@ class Hands(Claude):
             yield ev
 
 
-class He(Room):
-    """He says `words` while Sigi works; `script` is what listen() hears."""
-    def __init__(self):
-        super().__init__()
-        self.words, self.script = [], []
-
-    def follow_work(self, done, on_text):
-        while not done.is_set():
-            self.read()
-            if self.words and self.words[0][0]():
-                on_text(self.words.pop(0)[1])
-
-    def listen(self, timeout=6.0):
-        if self.script:
-            self.some(3)
-            return self.script.pop(0)
-        self.some(1000 if timeout > 5 else 100)
-
-
 @pytest.fixture
 def pc():
     return Pc()
@@ -78,32 +59,22 @@ def app(monkeypatch, tmp_path, pc):
     monkeypatch.setattr(B, "apps", Quiet())
     monkeypatch.setattr(B.Spend, "FILE", tmp_path / "spend.json")
     monkeypatch.setattr(B, "SPEND", B.Spend())
-    CFG.update(DEFAULTS, anthropic_api_key="sk-test", follow_up_seconds=1.0)
+    CFG.update(DEFAULTS, anthropic_api_key="sk-test", session_seconds=1.0)
+    monkeypatch.setattr(A, "reading", lambda t: 0.0)
     a = A.Assistant()
-    a.brain, a.speaker, a.claude, a.page, a.pen = B.Brain(), Voice(), Hands(), page, pen
+    a.claude, a.page, a.pen, a.starting = Hands(), page, pen, False
+    a.load_brain()
     a.brain._client = lambda: a.claude
-    a.use_ears(He())
-    a.ears_, over = a.ears, threading.Event()
-
-    def loop():
-        a.thread = threading.current_thread()
-        while not over.is_set():
-            a.safe_turn()
-    t = aside(loop)
-    until(lambda: a.phase == "idle")
+    a.use_ears(Room())
+    end = run(a)
     yield a
-    over.set()
-    a.claude.plan = lambda t: [("x", "OK")]
-    a.stop()
-    a.typed("סוף")
-    t.join(5)
+    end()
     CFG.update(DEFAULTS)
     B.STOP.clear()
-    assert not t.is_alive()
 
 
 def resting(app):
-    return app.phase == "idle" and not app.brain.busy and ("state", "idle") == [c for c in app.page.calls if c[0] == "state"][-1]
+    return not app.working and not app.live and not app.brain.busy and ("state", "idle") == [c for c in app.page.calls if c[0] == "state"][-1]
 
 
 def clean(app, pc):
@@ -118,10 +89,9 @@ def clean(app, pc):
 
 def works_again(app):
     app.claude.plan = lambda t: [("x", "הנה")]
-    app.ears_.words, app.ears_.script = [], []
-    app.speaker.length = 0.02
+    n = len(answers(app))
     app.typed("בקשה חדשה")
-    assert until(lambda: app.speaker.heard[-1:] == ["הנה."] or app.speaker.heard[-1:] == ["הנה"])
+    assert until(lambda: answers(app)[n:] == ["הנה"])
     assert app.claude.asked[-1] == "בקשה חדשה"
     assert until(lambda: resting(app))
 
@@ -138,37 +108,37 @@ STATES = {  # name: (Claude's plan, when to stop)
     "typing": ([("type", {"text": "שלום " * 20}), ("key", {"text": "a", "repeat": 100})] * 9 + [LONG], lambda app, pc: acted(pc, "write")()),
     "waiting": ([("wait", {"duration": 9})], lambda app, pc: ("action", B.LABELS["wait"]) in app.page.calls),
     "drawing": ([("draw_on_screen", {"kind": "circle", "x": 50, "y": 50}), LONG], lambda app, pc: "draw" in app.pen.calls),
-    "speaking": ([("x", "תשובה ארוכה")], lambda app, pc: app.speaker.heard),
-    "question": ([("power", {"action": "shutdown"})], lambda app, pc: app.phase == "speaking"),
+    "answer on the screen": ([("x", "תשובה ארוכה")], lambda app, pc: answers(app)),
+    "question": ([("power", {"action": "shutdown"})], lambda app, pc: app.asked),
 }
 
 
 @pytest.mark.parametrize("how", ["voice", "hotkey", "button", "typed"])
 @pytest.mark.parametrize("state", STATES)
 def test_stop_in_every_state(app, pc, state, how):
-    if how == "voice" and state in ("speaking", "question"):
-        pytest.skip("while he talks only his name is listened for")
     plan, when = STATES[state]
-    app.claude.plan, app.speaker.length = lambda t: plan, 9
-    if how == "voice":
-        app.ears_.words = [(lambda: when(app, pc), "עצור")]
-    app.typed("תעשה משהו")
-    assert until(lambda: not app.ears_.words if how == "voice" else when(app, pc))
+    app.claude.plan = lambda t: plan
+    if how in ("voice", "hotkey"):
+        app.ears.script = ["תעשה משהו"] + [(lambda: when(app, pc), "עצור")] * (how == "voice")
+        app.call()
+    else:
+        app.typed("תעשה משהו")
+    assert until(lambda: when(app, pc) and not app.ears.script or how == "voice" and app.stopped.is_set() and not app.ears.script)
     {"voice": lambda: None, "hotkey": app.call, "button": A.Api(app).stop, "typed": lambda: app.typed("עצור!")}[how]()
     t0 = time.monotonic()
-    assert until(lambda: resting(app), 2) and time.monotonic() - t0 < 0.6
+    assert until(lambda: not app.working and not app.brain.busy, 2) and time.monotonic() - t0 < 0.3
     n = len(pc.did)
     time.sleep(0.05)
     assert len(pc.did) == n                       # nothing more reaches his computer
     clean(app, pc)
+    assert until(lambda: resting(app), 2)         # by voice the session goes on for a while
     works_again(app)
 
 
 @pytest.mark.parametrize("how", ["call", "stop"])
 def test_stop_while_listening(app, pc, how):
     app.call()
-    assert until(lambda: app.phase == "hearing")
-    time.sleep(0.02)
+    assert until(lambda: app.live)
     getattr(app, how)()
     assert until(lambda: resting(app), 0.5) and app.claude.asked == []
     works_again(app)
@@ -179,9 +149,9 @@ def test_stop_while_listening(app, pc, how):
 def test_correction_goes_on_from_there(app, pc, state, words):
     plan, when = STATES[state]
     app.claude.plan = lambda t: plan if app.claude.n < 2 else [("x", "OK")]
-    app.ears_.words = [(lambda: when(app, pc), words)]
+    app.ears.script = ["תסגור את הטאב", (lambda: when(app, pc), words)]
     t0 = time.monotonic()
-    app.typed("תסגור את הטאב")
+    app.call()
     assert until(lambda: len(app.claude.requests) == 2, 3) and time.monotonic() - t0 < 3
     first, second = app.claude.requests
     assert second[0]["content"][0] == first[0]["content"][0] and "[תוך כדי] " + words in str(second[-1])     # same task, not a new one
@@ -190,12 +160,30 @@ def test_correction_goes_on_from_there(app, pc, state, words):
     works_again(app)
 
 
-def test_wait_a_moment_stops_and_then_listens(app, pc):
-    app.claude.plan = lambda t: [LONG] if t == "תסגור" else [("x", "OK")]
-    app.ears_.words, app.ears_.script = [(lambda: app.claude.asked, "רגע")], ["תסגור", "רק את השני"]
-    app.call()
-    assert until(lambda: app.claude.asked == ["תסגור", "רק את השני"], 2)
-    assert "לעצור" in str(app.brain.history)
+def test_wait_a_moment_holds_the_work_and_then_goes_on(app, pc):
+    app.claude.plan = lambda t: [("key", {"text": "a"}), ("wait", 0.3), ("key", {"text": "b"}), ("x", "OK")] if app.claude.n < 2 else [("x", "OK")]
+    app.typed("תעשה")
+    assert until(lambda: any(d[0] == "key" for d in pc.did))
+    time.sleep(0.05)
+    app.typed("רגע")
+    n = len(pc.did)
+    time.sleep(0.6)
+    assert len(pc.did) == n and app.working and ("action", "מחכה לך") in app.page.calls
+    app.typed("תמשיך")
+    assert until(lambda: len(pc.did) > n) and until(lambda: resting(app))
+    assert "לעצור" not in str(app.brain.history) and len(app.claude.requests) == 2
+
+
+def test_after_wait_whatever_he_says_is_a_correction(app, pc):
+    app.claude.plan = lambda t: [("wait", 0.2), ("key", {"text": "b"}), LONG] if app.claude.n < 2 else [("x", "OK")]
+    app.typed("תעשה")
+    assert until(lambda: app.claude.asked)
+    app.typed("רגע")
+    assert app.brain_waits()
+    time.sleep(0.3)
+    app.typed("תפתח את המחשבון")
+    assert until(lambda: resting(app), 2)
+    assert not any(d[0] == "key" for d in pc.did) and "[תוך כדי] תפתח את המחשבון" in str(app.claude.requests[1])
 
 
 def test_correction_beats_the_question(app):
@@ -204,13 +192,13 @@ def test_correction_beats_the_question(app):
     app.claude.plan = lambda t: [("power", {"action": "shutdown"})] if app.claude.n < 2 else [("x", "OK")]
     app.typed("תכבה")
     assert until(lambda: len(app.claude.requests) == 2 and resting(app), 2)
-    assert app.brain.consent.pending is None and app.speaker.heard == []
+    assert app.brain.consent.pending is None and answers(app) == []
 
 
 def test_an_approved_shutdown_can_be_stopped(app):
     app.claude.plan = lambda t: [("power", {"action": "shutdown"})]
     app.typed("תכבה")
-    assert until(lambda: app.brain.consent.pending and app.phase == "idle")
+    assert until(lambda: app.brain.consent.pending and not app.working)
     app.typed("כן")
     assert until(lambda: ("power", "shutdown") in B.apps.calls)
     app.typed("עצור")

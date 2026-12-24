@@ -19,7 +19,8 @@ WIDE, TALL = 720, 260                       # the box with its shadow; the pictu
 SHEET = (430, 660)                          # settings
 NEWEST = {"level", "hearing", "behind"}     # only the latest of these matters
 MODES = {"off", "strip", "type", "sheet"}
-GWL_EXSTYLE, NOACTIVATE, LAYERED, TOOLWINDOW, APPWINDOW = -20, 0x08000000, 0x80000, 0x80, 0x40000
+RIM = 48                                    # how much is looked at on both sides of the box, to judge the picture under it
+GWL_EXSTYLE, NOACTIVATE, TOOLWINDOW, APPWINDOW = -20, 0x08000000, 0x80, 0x40000
 SWP_NOZORDER, SWP_NOACTIVATE = 0x4, 0x10
 
 
@@ -32,8 +33,12 @@ class UI:
         self.shape_now = "off"
         self.prev = None                    # the last window in front that isn't ours
         self.unseen = False                 # left out of screen captures, so the glass can see behind itself
+        self.clear = None                   # the window is really see-through: None = not proven yet (see _prove)
+        self._tries, self._spoiled = 0, 0
+        self._blind = 0                     # how often no live picture could be trusted; from then until it closes the clean one stays
+        self._still = None                  # (inside, rim, picture): the last good look at the place of the box
         self._hidden = False
-        self._h = self._spot = self._area = self._placed = self._last_view = None
+        self._h = self._spot = self._area = self._placed = None
         self._last_level = -1.0
         self._dark = False
         self._low, self._height = False, 100            # the box is at the bottom; its height now
@@ -124,7 +129,6 @@ class UI:
                     ("GetWindowRect", w.BOOL, [P, P]), ("ShowWindow", w.BOOL, [P, I]),
                     ("SetWindowPos", w.BOOL, [P, P, I, I, I, I, w.UINT]), ("SetWindowRgn", I, [P, P, w.BOOL]),
                     ("SetWindowDisplayAffinity", w.BOOL, [P, w.DWORD]),
-                    ("SetLayeredWindowAttributes", w.BOOL, [P, w.DWORD, w.BYTE, w.DWORD]),
                     ("GetWindowLongPtrW", ctypes.c_ssize_t, [P, I]),
                     ("SetWindowLongPtrW", ctypes.c_ssize_t, [P, I, ctypes.c_ssize_t]),
                     ("GetDC", P, [P]), ("ReleaseDC", I, [P, P]),
@@ -148,7 +152,7 @@ class UI:
             import ctypes.wintypes as w
             g, P, I = ctypes.WinDLL("gdi32"), ctypes.c_void_p, ctypes.c_int
             for name, res, args in (
-                    ("CreateRoundRectRgn", P, [I] * 6), ("CreateCompatibleDC", P, [P]), ("DeleteDC", w.BOOL, [P]),
+                    ("CreateRoundRectRgn", P, [I] * 6), ("CreateRectRgn", P, [I] * 4), ("CreateCompatibleDC", P, [P]), ("DeleteDC", w.BOOL, [P]),
                     ("CreateDIBSection", P, [P, P, w.UINT, P, P, w.DWORD]), ("SelectObject", P, [P, P]),
                     ("DeleteObject", w.BOOL, [P]), ("GdiFlush", w.BOOL, []),
                     ("StretchBlt", w.BOOL, [P, I, I, I, I, P, I, I, I, I, w.DWORD])):
@@ -319,10 +323,6 @@ class UI:
                 u.SetWindowLongPtrW(h, GWL_EXSTYLE, u.GetWindowLongPtrW(h, GWL_EXSTYLE) & ~APPWINDOW | TOOLWINDOW | NOACTIVATE)
                 if not os.environ.get("SIGI_VISIBLE"):              # (the build server photographs it)
                     self.unseen = CAN_HIDE and bool(u.SetWindowDisplayAffinity(h, 0x11))
-                    if not self.unseen:                             # before Windows 10 2004: plain and slightly see-through
-                        log.info("no live glass on this Windows")
-                        u.SetWindowLongPtrW(h, GWL_EXSTYLE, u.GetWindowLongPtrW(h, GWL_EXSTYLE) | LAYERED)
-                        u.SetLayeredWindowAttributes(h, 0, 238, 2)
                 dwm = ctypes.WinDLL("dwmapi")
                 dwm.DwmSetWindowAttribute.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
                 for attr in (2, 33):                                # no system shadow, no rounding: the page draws its own
@@ -368,7 +368,8 @@ class UI:
         typing, typed = mode in ("type", "sheet"), was in ("type", "sheet")
         if mode == "off":
             self._low = False
-            self._placed = self._last_view = None
+            self._placed = self._still = None
+            self._spoiled = self._spoiled if self._blind > 2 else 0      # another chance, three times
             self._last_level = -1.0
             self.give_back()
             self._no_activate(True)
@@ -385,10 +386,15 @@ class UI:
             old, self._spot = self._spot, (spot[0], spot[1], self._area[4])
             if was in ("off", "sheet") or old != self._spot:
                 try:
-                    self._see_through(always=True)                  # the glass is ready before anyone sees it
+                    if was != "off" and not self.unseen:
+                        self._park()                                # or it would see itself
+                        time.sleep(0.04)
+                    self._see_through(fresh=True)                   # the glass is ready before anyone sees it
                     self._sent(0.08)
                 except Exception as e:
                     log.warning(f"glass: {e}")
+                    self._still = None
+                    self.js("behind", None, False)
         if not typing and typed:
             self.give_back()
         self._no_activate(not typing)
@@ -408,24 +414,112 @@ class UI:
         if new != style:
             u.SetWindowLongPtrW(h, GWL_EXSTYLE, new)
 
+    def _own(self, h):
+        """The window's own pixels per page pixel (regions are in those)."""
+        get = getattr(self.u32(), "GetDpiForWindow", None)
+        return ((get(h) if get else 0) or 96 * self._area[4]) / 96
+
     def _round(self, h, spot, mode):
-        """Round corners for the settings and for the plain look; the glass itself needs none."""
+        """Round corners for the settings and for the plain pane; the glass itself needs none."""
         rgn = None
-        if mode == "sheet" or not (self.unseen or os.environ.get("SIGI_VISIBLE")):
-            u, k = self.u32(), self._area[4]
-            get = getattr(u, "GetDpiForWindow", None)
-            own = ((get(h) if get else 0) or 96 * k) / 96           # a region is in the window's own pixels
+        if mode == "sheet" or not (self.clear or self._still and self._still[2]):
+            own, k = self._own(h), self._area[4]
             w, t, c = round(spot[2] * own / k), round(spot[3] * own / k), round(36 * own)
             rgn = self._gdi().CreateRoundRectRgn(0, 0, w + 1, t + 1, c, c)
         self.u32().SetWindowRgn(h, rgn, True)
 
     # ------------------------------------------------------------------ glass
-    def _grab(self, x, y, k):
-        """The screen behind the box, pixel for pixel: the page shows it around the glass, where any softness would be seen.
-        Copies only that part (ImageGrab copies all screens)."""
+    # The window is really see-through (Windows mixes it with what is behind), so the middle of the bubble needs no picture. A picture
+    # of the screen only bends the light at its rim. Until see-through is proven on this computer, the picture also fills the window.
+    def _open_up(self, on=True):
+        """Ask Windows for a see-through window: a black form counts as empty once the 'blur behind' mode is on."""
+        import ctypes
+        from ctypes import wintypes as w
+        from System import Action
+        from System.Drawing import Color
+        form = self.window.native
+
+        def paint():
+            form.BackColor = Color.Black if on else Color.FromArgb(233, 237, 242)
+            form.webview.DefaultBackgroundColor = Color.Transparent if on else form.BackColor
+        form.Invoke(Action(paint))
+
+        class Blur(ctypes.Structure):
+            _fields_ = [("flags", w.DWORD), ("on", w.BOOL), ("region", ctypes.c_void_p), ("max", w.BOOL)]
+        rgn = self._gdi().CreateRectRgn(0, 0, -1, -1)               # an empty region: see-through, and nothing blurred
+        dwm = ctypes.WinDLL("dwmapi")
+        dwm.DwmEnableBlurBehindWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        dwm.DwmEnableBlurBehindWindow(self.hwnd(), ctypes.byref(Blur(3, on, rgn, 0)))
+        self._gdi().DeleteObject(rgn)
+
+    @staticmethod
+    def _spot_for_proof(img, later):
+        """(x, y) of ten resting pixels that are neither black nor like the grey page used for the proof (134): only there a wrong window shows. Pure."""
+        a, b = (i.convert("L").reduce(10).load() for i in (img, later))
+        for y in range(img.height // 10):
+            for x in range(img.width // 10):
+                if a[x, y] > 28 and abs(a[x, y] - 134) > 30 and abs(a[x, y] - b[x, y]) < 2:
+                    return x * 10, y * 10
+        return None
+
+    def _prove(self):
+        """Once after the start, on ten pixels of the screen: is the window left out of captures, and is it see-through?
+        Drivers differ, and a wrong guess is a black box, so it is measured on his computer."""
+        from PIL import ImageChops, ImageStat
+        u, h = self.u32(), self.hwnd()
+        self._area = self._screen_in_use()
+        l, t, r, b, k = self._area
+        first = self._grab(l, t, r - l, b - t)
+        time.sleep(0.2)
+        spot = self._spot_for_proof(first, self._grab(l, t, r - l, b - t))
+        if not spot:
+            return                                                  # all black or moving now: another time
+        self._tries += 1
+        x, y, own, c = l + spot[0], t + spot[1], self._own(h), round(20 * k)
+
+        def look(wait=0.0):
+            time.sleep(wait)
+            return self._grab(x, y, 10, 10).convert("RGB")
+
+        def same(a, b):
+            return max(ImageStat.Stat(ImageChops.difference(a, b)).mean) < 5
+        hides = self.unseen
+        before = look()
+        try:
+            self.js("clear", False, True)
+            self._sent(1)
+            u.SetWindowRgn(h, self._gdi().CreateRectRgn(*(round(v * own / k) for v in (c, c, c + 10, c + 10))), True)
+            u.SetWindowPos(h, None, x - c, y - c, round(WIDE * k), round(100 * k), SWP_NOZORDER | SWP_NOACTIVATE)
+            hidden = hides and same(before, look(0.2))
+            if hides:
+                u.SetWindowDisplayAffinity(h, 0)
+            seen = not same(before, look(0.12))                     # the grey page must show, or this proves nothing
+            self._open_up()
+            self.js("clear", True)
+            self._sent(1)
+            through = same(before, look(0.25))
+        except Exception:
+            self.js("clear", False)
+            raise
+        finally:
+            self._park()
+            u.SetWindowRgn(h, None, True)
+            if hides:
+                u.SetWindowDisplayAffinity(h, 0x11)
+        proven = seen and same(before, look(0.05))                  # nothing moved there meanwhile
+        if proven or self._tries > 4:
+            self.clear = proven and through
+            self.unseen = hides and (hidden or not proven)
+            log.info(f"glass: see-through {self.clear}, live {self.unseen}")
+        if not self.clear:
+            self.js("clear", False)
+            self._open_up(False)
+
+    def _grab(self, x, y, w, h):
+        """A part of the screen, pixel for pixel. Copies only that part (ImageGrab copies all screens)."""
         import ctypes
         from PIL import Image
-        u, g, w, h = self.u32(), self._gdi(), round(WIDE * k), round(TALL * k)
+        u, g = self.u32(), self._gdi()
         head = (ctypes.c_uint32 * 10)(40, w, (-h) & 0xFFFFFFFF, 1 | 32 << 16)      # BITMAPINFOHEADER, top row first
         bits, dc = ctypes.c_void_p(), u.GetDC(None)
         mem = bmp = old = None
@@ -448,35 +542,85 @@ class UI:
                 g.DeleteDC(mem)
             u.ReleaseDC(None, dc)
 
-    def _see_through(self, always=False):
-        """Send the page what is behind it, if that changed. The page blurs it, and that is the glass."""
+    @staticmethod
+    def spoiled(inside, rim, still):
+        """Is this no true picture of the screen? Some drivers paint one colour, mostly black, where a hidden window is.
+        inside / rim: small grey pictures of the place under the box and of both its sides; still: the same two, taken before. Pure."""
         from PIL import ImageChops, ImageStat
-        img = self._grab(*self._spot)
-        small = img.convert("L").reduce(max(1, img.width // 72))
-        last = self._last_view
-        if not always and last is not None and ImageChops.difference(small, last).getextrema()[1] < 6:
+
+        def mean(i):
+            return ImageStat.Stat(i).mean[0]
+        low, high = inside.getextrema()
+        if high - low > 4:
             return False
-        self._last_view = small
-        dark = self._dark = ImageStat.Stat(small.crop((0, 0, small.width, small.height // 2))).mean[0] < (135 if self._dark else 105)
-        if not self.unseen and not os.environ.get("SIGI_VISIBLE"):
-            self.js("behind", None, dark)                           # the plain look only needs to know light or dark
+        if not still:
+            return high < 4 and mean(rim) > 14
+        if high < 4 and mean(rim) > 14 and mean(still[0]) > 14:
             return True
+        return abs(mean(inside) - mean(still[0])) > 12 and mean(ImageChops.difference(rim, still[1])) < 4
+
+    def _see_through(self, fresh=False):
+        """Send the page what is behind it, if that changed. fresh: the box isn't there yet, so this picture is clean."""
+        from PIL import Image, ImageChops, ImageStat
+        x, y, k = self._spot
+        w, h, m = round(WIDE * k), round(TALL * k), round(RIM * k)
+        wide = self._grab(x - m, y, w + 2 * m, h)
+        tall = max(4, round(min(TALL, self._height) * k))
+        grey = wide.convert("L")
+        inside = grey.crop((m, 0, m + w, tall)).resize((72, 10), Image.BOX)
+        rim = Image.new("L", (16, 26))
+        for i, left in enumerate((0, m + w)):
+            rim.paste(grey.crop((left, 0, left + m, h)).resize((8, 26), Image.BOX), (i * 8, 0))
+        still = None if fresh else self._still
+        if still and not still[2] and not self.clear:
+            return False                                            # the plain pane stays until next time
+        if not fresh and (not self.unseen or self._spoiled > 2):
+            # it would see itself, or nothing true: only the sides tell. Once they changed, the old picture is no longer true
+            if not self.clear or not still or ImageStat.Stat(ImageChops.difference(rim, still[1])).mean[0] < 12:
+                return False
+            self._dark = ImageStat.Stat(rim).mean[0] < 118
+            self._still = (still[0], rim, None)
+            self.js("behind", None, self._dark)
+            return True
+        if not fresh and self.spoiled(inside, rim, still):
+            self._spoiled += 1
+            if self._spoiled > 2:
+                self._blind += 1
+                log.info(f"glass: no true live picture ({self._blind})")
+            return False
+        self._spoiled = self._spoiled if fresh else 0
+        if still and max(ImageChops.difference(inside, still[0]).getextrema()[1], ImageChops.difference(rim, still[1]).getextrema()[1]) < 5:
+            return False
+        img = wide.crop((m, 0, m + w, h))
+        if max(e[1] for e in wide.getextrema()) < 3:                # nothing at all: a black screen, or a protected film
+            img = None if self.clear or not still else still[2]
+        self._still = (inside, rim, img)
+        words = ImageStat.Stat(inside.crop((8, 1, 64, 9))).mean[0]
+        self._dark = words < (138 if self._dark else 112)
+        if img is None:
+            self.js("behind", None, self._dark)
+            return True
+        if self.clear and k != 1:                                   # only the rim shows it
+            img = img.resize((WIDE, TALL), Image.BILINEAR)
         buf = BytesIO()
         img.save(buf, format="JPEG", quality=90, subsampling=0)
-        self.js("behind", base64.b64encode(buf.getvalue()).decode(), dark)
+        self.js("behind", base64.b64encode(buf.getvalue()).decode(), self._dark)
         return True
 
     def _glass_tick(self, delay):
         """One round; returns how long to wait for the next one."""
         if not self.visible or self.shape_now == "sheet":
             self._track()
+            if self.clear is None and self.shape_now == "off" and self._tries < 5 and self.ready.is_set() and not self._hidden:
+                with self._lock, self._physical():
+                    if self.shape_now == "off":
+                        self._prove()
+                return 0.5 if self.clear is not None else 15
             return 0.5
         if self.shape_now == "strip" and self._track() == self.hwnd():
             with self._lock:
                 if self.shape_now == "strip":
                     self.give_back()                                # a click on the box must not take the keyboard
-        if not self.unseen:
-            return 0.5
         if self._page_busy():                                   # the page is still busy with the last one
             return 0.1
         with self._lock, self._physical():

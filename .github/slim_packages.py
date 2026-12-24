@@ -27,6 +27,4 @@ shutil.rmtree(sr / "pocketsphinx-data", ignore_errors=True)    # offline English
 for f in sr.glob("flac-*"):
     if f.name != "flac-win32.exe":
         f.unlink()
-for name in ("docs", "examples", "tests"):
-    shutil.rmtree(site / "pygame" / name, ignore_errors=True)
 print("ready:", ", ".join(sorted(NEEDED)))

@@ -110,16 +110,6 @@ def no_window():
     return getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def hebrew_only(text):
-    """The text if it is Hebrew (English names inside are fine), else None: other languages, noise."""
-    text = (text or "").strip()
-    hebrew = len(re.findall(r"[\u05d0-\u05ea]", text))
-    latin = len(re.findall(r"[A-Za-z]", text))
-    if hebrew < 2 or hebrew * 4 < latin or re.search(r"[\u0400-\u04ff\u0600-\u06ff]", text):
-        return None
-    return text
-
-
 # ---------------------------------------------------------------- key encryption
 def _dpapi(data, protect):
     """Windows DPAPI: only the same Windows user on the same PC can decrypt."""
@@ -170,23 +160,22 @@ def unprotect_secret(value):
 
 # ---------------------------------------------------------------- settings
 MODELS = ("claude-haiku-5-5", "claude-sonnet-5-6")
-VOICES = ("he-IL-AvriNeural", "he-IL-HilaNeural")
+SETTINGS_VERSION = 2                # 1.0 wrote none. 2: the clever model became the default
 DEFAULTS = {
+    "settings_version": SETTINGS_VERSION,
     "anthropic_api_key": "",
-    "model": MODELS[0],
+    "model": MODELS[1],
     "daily_cap": 1.0,               # USD per day
-    "voice": VOICES[0],
-    "speak": True,
     "wake_threshold": 0.6,          # lower = wakes more easily
     "hotkey": "ctrl+alt+space",     # "" = off
     "only_my_voice": False,
     "start_with_windows": True,
     "pause_seconds": 0.9,           # silence that ends a sentence
-    "follow_up_seconds": 8.0,       # keeps listening after an answer
+    "session_seconds": 25.0,        # quiet that ends a session: nothing said, done or left to read
 }
-_CHOICES = {"model": MODELS, "voice": VOICES}
+_CHOICES = {"model": MODELS}
 _RANGES = {"daily_cap": (0.05, 100.0), "wake_threshold": (0.2, 0.95), "pause_seconds": (0.4, 3.5),
-           "follow_up_seconds": (0.0, 30.0)}
+           "session_seconds": (1.0, 120.0)}
 _HOTKEY = re.compile(r"((ctrl|alt|shift|win)\+)+([a-z0-9]|f([1-9]|1[0-9]|2[0-4])|space)")
 _lock = threading.RLock()
 _blob = ("", "")                    # (plain key, its encrypted form on disk)
@@ -195,6 +184,8 @@ _blob = ("", "")                    # (plain key, its encrypted form on disk)
 def clean_value(name, value):
     """The value in its right type and range, or None if it makes no sense for this setting."""
     default = DEFAULTS.get(name)
+    if name == "settings_version":
+        return default
     if name in _CHOICES:
         return value if value in _CHOICES[name] else None
     if name in _RANGES:
@@ -225,6 +216,13 @@ def clean_config(data):
         return {}
     pairs = ((k, clean_value(k, data[k])) for k in DEFAULTS if k in data)
     return {k: v for k, v in pairs if v is not None}
+
+
+def _migrate(data):
+    """Once for a file of Sigi 1.0, where "model" was only the old default. What he picks later stays."""
+    was = data.get("settings_version")
+    if not isinstance(was, int) or was < 2:
+        data.pop("model", None)
 
 
 def _read_json(path):
@@ -277,6 +275,7 @@ def load_config():
             log.error("settings can't be read now, using defaults: %s", type(e).__name__)
             data, keep_file = data or {}, True
         _open_key(data)
+        _migrate(data)
         _fill({**DEFAULTS, **clean_config(data)})
         if not keep_file:
             save_config()

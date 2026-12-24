@@ -75,7 +75,7 @@ def test_first_run_defaults(start, tmp_path):
 def test_damaged_settings_survive(start, tmp_path, bad):
     put(tmp_path, "sigi.json", bad)
     core = start()
-    assert disk(tmp_path)["voice"] == core.DEFAULTS["voice"]
+    assert disk(tmp_path)["model"] == core.DEFAULTS["model"]
     assert (tmp_path / "sigi.bad").exists()
 
 
@@ -95,15 +95,15 @@ def test_unreadable_for_a_moment_is_not_overwritten(start, tmp_path, monkeypatch
 
 
 def test_unknown_and_bad_values(start, tmp_path):
-    put(tmp_path, "sigi.json", {"memory": "x", "daily_cap": -5, "wake_threshold": "0.5", "speak": "yes",
-                                "model": "gpt", "pause_seconds": float("nan"), "follow_up_seconds": True,
+    put(tmp_path, "sigi.json", {"memory": "x", "daily_cap": -5, "wake_threshold": "0.5", "start_with_windows": "yes",
+                                "model": "gpt", "pause_seconds": float("nan"), "session_seconds": True,
                                 "hotkey": "Ctrl + Shift + F9", "only_my_voice": 1})
     core = start()
     assert core.CFG == {**core.DEFAULTS, "daily_cap": 0.05, "wake_threshold": 0.5, "hotkey": "ctrl+shift+f9",
                         "only_my_voice": True}
-    core.CFG.update(junk=1, voice=None)
+    core.CFG.update(junk=1, model=None)
     assert core.save_config()
-    assert "junk" not in core.CFG and core.CFG["voice"] == core.DEFAULTS["voice"]
+    assert "junk" not in core.CFG and core.CFG["model"] == core.DEFAULTS["model"]
     assert set(disk(tmp_path)) == set(core.DEFAULTS)
 
 
@@ -121,7 +121,7 @@ def test_key_that_cannot_be_decrypted_stays_on_disk(start, tmp_path):
     put(tmp_path, "sigi.json", {"anthropic_api_key": foreign})
     core = start()
     assert core.CFG["anthropic_api_key"] == ""
-    core.CFG["speak"] = False
+    core.CFG["start_with_windows"] = False
     core.save_config()
     assert disk(tmp_path)["anthropic_api_key"] == foreign
     core.CFG["anthropic_api_key"] = KEY
@@ -150,7 +150,7 @@ def test_failed_save_keeps_previous_file(start, tmp_path, monkeypatch):
         raise PermissionError("busy")
     monkeypatch.setattr(core.os, "replace", fail)
     monkeypatch.setattr(core.time, "sleep", lambda s: None)
-    core.CFG["speak"] = False
+    core.CFG["start_with_windows"] = False
     assert core.save_config() is False
     assert (tmp_path / "sigi.json").read_bytes() == before
     assert not list(tmp_path.glob("*.tmp"))
@@ -176,15 +176,19 @@ def test_log_never_holds_the_key(start, tmp_path):
         assert secret not in text
 
 
-def test_hebrew_only(start):
-    f = start().hebrew_only
-    assert f(" תפתח Fortnite ") == "תפתח Fortnite"
-    assert not f("hello") and not f("привет שלום") and not f(None) and not f("א")
-
-
 def test_import_is_light():
     import subprocess
     code = "import sys, sigi.core; print([m for m in ('anthropic','webview','numpy') if m in sys.modules])"
     env = {**os.environ, "SIGI_DATA_DIR": os.environ.get("PYTEST_TMP", "/tmp/sigi-import-test")}
     out = subprocess.run([sys.executable, "-c", code], cwd=SOURCE.parent.parent, env=env, capture_output=True, text=True)
     assert out.stdout.strip() == "[]", out.stderr
+
+
+def test_the_clever_model_becomes_the_default_once(start, tmp_path):
+    put(tmp_path, "sigi.json", {"model": "claude-haiku-5-5", "daily_cap": 3, "only_my_voice": True})      # as 1.0 saved it
+    core = start()
+    assert core.CFG["model"] == "claude-sonnet-5-6" == disk(tmp_path)["model"]
+    assert core.CFG["daily_cap"] == 3 and core.CFG["only_my_voice"] is True
+    core.CFG["model"] = "claude-haiku-5-5"               # he chose the quick one himself
+    core.save_config()
+    assert start().CFG["model"] == "claude-haiku-5-5" and start().CFG["model"] == "claude-haiku-5-5"
