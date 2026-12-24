@@ -35,6 +35,7 @@ class UI:
         self.unseen = False                 # left out of screen captures, so the glass can see behind itself
         self.clear = None                   # the window is really see-through: None = not proven yet (see _prove)
         self._tries, self._spoiled = 0, 0
+        self._blind = 0                     # how often no live picture could be trusted; from then until it closes the clean one stays
         self._still = None                  # (inside, rim, picture): the last good look at the place of the box
         self._hidden = False
         self._h = self._spot = self._area = self._placed = None
@@ -368,6 +369,7 @@ class UI:
         if mode == "off":
             self._low = False
             self._placed = self._still = None
+            self._spoiled = self._spoiled if self._blind > 2 else 0      # another chance, three times
             self._last_level = -1.0
             self.give_back()
             self._no_activate(True)
@@ -551,10 +553,10 @@ class UI:
         low, high = inside.getextrema()
         if high - low > 4:
             return False
-        if high < 4 and mean(rim) > 14:
-            return True
         if not still:
-            return False
+            return high < 4 and mean(rim) > 14
+        if high < 4 and mean(rim) > 14 and mean(still[0]) > 14:
+            return True
         return abs(mean(inside) - mean(still[0])) > 12 and mean(ImageChops.difference(rim, still[1])) < 4
 
     def _see_through(self, fresh=False):
@@ -572,9 +574,9 @@ class UI:
         still = None if fresh else self._still
         if still and not still[2] and not self.clear:
             return False                                            # the plain pane stays until next time
-        if not self.unseen and not fresh:
-            # it would see itself: only the sides tell. Once they changed, the old picture is no longer true
-            if not self.clear or not still or not still[2] or ImageStat.Stat(ImageChops.difference(rim, still[1])).mean[0] < 12:
+        if not fresh and (not self.unseen or self._spoiled > 2):
+            # it would see itself, or nothing true: only the sides tell. Once they changed, the old picture is no longer true
+            if not self.clear or not still or ImageStat.Stat(ImageChops.difference(rim, still[1])).mean[0] < 12:
                 return False
             self._dark = ImageStat.Stat(rim).mean[0] < 118
             self._still = (still[0], rim, None)
@@ -582,11 +584,11 @@ class UI:
             return True
         if not fresh and self.spoiled(inside, rim, still):
             self._spoiled += 1
-            if self._spoiled >= 3:
-                self.unseen = False                                 # this computer can't: stay with the clean picture
-                log.info("glass: no live picture on this computer")
+            if self._spoiled > 2:
+                self._blind += 1
+                log.info(f"glass: no true live picture ({self._blind})")
             return False
-        self._spoiled = 0
+        self._spoiled = self._spoiled if fresh else 0
         if still and max(ImageChops.difference(inside, still[0]).getextrema()[1], ImageChops.difference(rim, still[1]).getextrema()[1]) < 5:
             return False
         img = wide.crop((m, 0, m + w, h))

@@ -55,7 +55,7 @@ def main():
             if ui.unseen: u.SetWindowDisplayAffinity(h, 0x11)
             pill, ring = (80, 24, 300, 64), (0, 0, 40, 100)
             m = lambda i, b: ImageStat.Stat(i.convert("L").crop(b)).mean[0]
-            print(f"{tag} {k}: live-clean diff {diff(clean, live):.2f}; bubble {m(clean, pill):.0f} -> {m(seen, pill):.0f}; margin diff {diff(clean.crop(ring), seen.crop(ring)):.2f}; pictures/s {n[0] / 2:.1f}; class {ui.window.evaluate_js('document.body.className')!r} unseen {ui.unseen} spoiled {ui._spoiled}")
+            print(f"{tag} {k}: live-clean diff {diff(clean, live):.2f}; bubble {m(clean, pill):.0f} -> {m(seen, pill):.0f}; margin diff {diff(clean.crop(ring), seen.crop(ring)):.2f}; pictures/s {n[0] / 2:.1f}; class {ui.window.evaluate_js('document.body.className')!r} unseen {ui.unseen} blind {ui._blind}")
             off()
     round_("new", ("white", "editor", "black", "photo", "game", "black", "game", "white", "photo"))
     # a driver that paints black where the hidden window is, in every live picture
@@ -66,9 +66,9 @@ def main():
         return i
     for c in (True, False):
         if not c: ui.js("clear", False); ui._open_up(False)
-        ui.clear, ui.unseen, ui._spoiled = c, True, 0; u.SetWindowDisplayAffinity(h, 0x11); ui._grab = broken; tag = "blackcap-" + ("clear" if c else "opaque")
+        ui.clear, ui.unseen, ui._blind = c, True, 0; u.SetWindowDisplayAffinity(h, 0x11); ui._grab = broken; tag = "blackcap-" + ("clear" if c else "opaque")
         for k in ("photo", "game"):
-            desk(k); words(); time.sleep(2); u.SetWindowDisplayAffinity(h, 0); time.sleep(.08); ui._grab = good; photo(f"{tag}-{k}", grab()); ui._grab = broken; print(tag, k, "unseen", ui.unseen, "spoiled", ui._spoiled); off()
+            desk(k); words(); time.sleep(2); u.SetWindowDisplayAffinity(h, 0); time.sleep(.08); ui._grab = good; photo(f"{tag}-{k}", grab()); ui._grab = broken; print(tag, k, "unseen", ui.unseen, "blind", ui._blind); off()
         ui._grab = good
     # no picture at all, not see-through
     ui._grab = lambda *a: 1 / 0; desk("editor"); ui.clear = False; words(); ui._grab = good; photo("nothing-opaque", grab()); off()

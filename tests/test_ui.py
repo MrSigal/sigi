@@ -245,17 +245,24 @@ def test_black_where_the_window_is_never_gets_in(box, clear):
     box._grab = broken
     for _ in range(6):
         box._glass_tick(0.1)
-    assert len(pictures(box)) == 1 and not box.unseen                      # the clean one stays, and it stops trying
-    box.shape("off")
-    box._grab = good
-    box.shape("strip")
-    assert len(pictures(box)) == 2 and pictures(box)[1][0]
+    assert len(pictures(box)) == 1 and box._blind == 1                     # the clean one stays, and it stops trying
+    for n in (2, 3, 3):                                                    # each opening starts clean and tries again, three times
+        box.shape("off")
+        box._grab = good
+        box.shape("strip")
+        assert pictures(box)[-1][0]
+        box._grab = broken
+        for _ in range(4):
+            box._glass_tick(0.1)
+        assert box._blind == n
+    assert len(pictures(box)) == 4
 
 
 def test_spoiled():
     grey, black, view = Image.new("L", (72, 10), 120), Image.new("L", (72, 10), 0), Image.linear_gradient("L").resize((72, 10))
     side, dark = Image.new("L", (16, 26), 120), Image.new("L", (16, 26), 0)
     assert mod.UI.spoiled(black, side, None) and mod.UI.spoiled(grey, side, (black, side))
+    assert not mod.UI.spoiled(black, side, (black, dark))                  # it was black before: only the sides changed
     assert not mod.UI.spoiled(black, dark, (view, side))                   # everything went black: a film, or night
     assert not mod.UI.spoiled(view, side, (grey, side)) and not mod.UI.spoiled(grey, side, (grey, side))
 
