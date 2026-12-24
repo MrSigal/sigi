@@ -79,6 +79,9 @@ def test_nothing_reliable_is_none():
     assert writer(said()).transcribe(PCM) == (None, ())
     assert writer(said(), ("בה", 0.3)).transcribe(PCM) == (None, ())
     assert writer(said("Привет как дела")).transcribe(PCM) == (None, ())
+    assert writer(said("\u200fthe weather tomorrow will be sunny")).transcribe(PCM) == (None, ())
+    assert writer(said(), ("אממ...", 0.9)).transcribe(PCM) == (None, ())
+    assert writer(said("\u200fgoogle maps")).transcribe(PCM)[0] == "google maps"
     assert writer(said("ש")).transcribe(PCM) == (None, ())
 
 
