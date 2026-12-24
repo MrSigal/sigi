@@ -709,8 +709,9 @@ _AFTER = re.compile(r" (?:תודה רבה|אם אפשר|אם (?:אתה|את) י�
 _FILL = re.compile(r"(?<!\S)(?:בבקשה|תודה|עכשיו|רגע|מהר|כבר|לי|לנו|גם|שוב|את|ה)(?!\S)")
 
 
-def _clean(text):
-    """The bare command: no call, no politeness, plain quotes. None when it is only a question about doing it."""
+def _clean(text, fill=True):
+    """The bare command: no call, no politeness, plain quotes. None when it is only a question about doing it.
+    fill=False keeps the small words, for whom they matter."""
     s = re.sub(r"[\u0591-\u05bd\u05bf-\u05c7\u200b-\u200f\u202a-\u202e\u2066-\u2069]", "", text or "").lower()
     s = re.sub(r"[־–—-]", " ", re.sub(r"[׳’‘`´]", "'", s))
     question = s.rstrip().endswith("?")
@@ -727,7 +728,7 @@ def _clean(text):
             break
     if question and not asked and s.startswith("ל"):
         return None
-    return " ".join(_FILL.sub(" ", s).split())
+    return " ".join((_FILL.sub(" ", s) if fill else s).split())
 
 
 def _hifil(short, long):
