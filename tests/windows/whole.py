@@ -132,11 +132,11 @@ def fake_mic(room):
 
 
 # ---------------------------------------------------------------- Claude
-def on(name, **a):
+def on(name, /, **a):
     return name, a, False
 
 
-def hand(name, **a):
+def hand(name, /, **a):
     return name, a, True
 
 
