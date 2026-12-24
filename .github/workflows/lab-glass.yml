@@ -1,0 +1,19 @@
+name: lab glass
+on:
+  push:
+    branches: [fix-glass]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env: {PYTHONIOENCODING: utf-8, PYTHONUTF8: "1"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install "pywebview>=6.0" Pillow
+      - run: python .github/lab_glass.py
+        env: {SIGI_DATA_DIR: 'D:\sigi-lab'}
+        timeout-minutes: 8
