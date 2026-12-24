@@ -12,6 +12,18 @@ from sigi.core import DATA_DIR, log
 RATE = 16000
 
 
+# What people say to a computer. While two readings sound alike, the one made of these words is preferred.
+WORDS = frozenset("""
+תפתח פתח תסגור סגור תלחץ לחץ תקליד הקלד תכתוב כתוב תרשום תחפש חפש תשלח שלח תגלול גלול תעבור עבור תחזור תגביר תנמיך תמזער תגדיל תקטין
+תעתיק תדביק תמחק תוסיף תסמן תבחר תשנה תשמור שמור תוריד תעלה תעביר תגרור תנגן תעצור עצור תמשיך תפעיל תכבה תריץ תראה תתרגם תסכם תענה
+תצלם תבטל ביטול בטל אישור מחק הדבק העתק שלח שליחה הבא הקודם סיום המשך חיפוש הגדרות קליק ימני שמאלי פעמיים
+כרום קרום גוגל יוטיוב וואטסאפ דיסקורד סטים ספוטיפיי ג'ימייל טלגרם אקסל וורד פאוורפוינט פוטושופ אינסטגרם פייסבוק טיקטוק נטפליקס מחשבון
+טאב הטאב הטאבים טאבים לשונית חלון החלון חלונות המסך מסך כפתור הכפתור קישור הקישור תיקייה התיקייה תיקיית קובץ הקובץ קבצים איקס האיקס
+הודעה הודעות תיבת מקלדת עכבר סמן גופן הגופן הטקסט המסומן שורה השורה מסמך דפדפן אתר עמוד למטה למעלה ווליום הווליום עוצמה אנטר רווח
+שולחן העבודה מייל המייל במייל קיבוץ צילום הדפסה""".split())
+_PARTS = frozenset(w[:i] for w in WORDS for i in range(1, len(w)))
+
+
 def _banks(n=80, nfft=512, low=20.0, high=RATE / 2 - 400):
     mel = lambda f: 1127.0 * np.log(1 + np.asarray(f) / 700.0)
     pts = np.linspace(mel(low), mel(high), n + 2)[:, None]
@@ -42,6 +54,7 @@ def _log_softmax(x):
 class Hebrew:
     """The model. begin() starts a sentence."""
     BEAM = 4
+    HOT = 0.5                   # per letter of a word from WORDS
 
     def __init__(self, folder, threads=4):
         import onnxruntime as ort
@@ -78,25 +91,47 @@ class Hebrew:
             c = self._ctx[last2] = self.dec.run(None, {self.din: np.array([last2], np.int64)})[0].reshape(-1)
         return c
 
+    def hot(self, word, piece):
+        """(the word being written after this piece, how much the search likes that more than before)."""
+        now, plus = word, 0.0
+        for ch in piece.replace("\u2581", " "):
+            if ch.isalpha() or ch in "'\"" and now:
+                new = now + ch
+            else:                                           # the word is over: only a whole one keeps its bonus
+                if now not in WORDS:
+                    plus -= self._like(now)
+                new = ""
+                now = ""
+            if new:
+                plus += self._like(new) - self._like(now)
+                now = new
+        return now, plus
+
+    def _like(self, word):
+        return self.HOT * len(word) if word in _PARTS or word in WORDS else 0.0
+
     def search(self, enc, hyps):
-        """Beam search over encoder frames. hyps: {tokens: (log probability, sum of the tokens' own log probabilities)}."""
+        """Beam search over encoder frames. hyps: {tokens: (log probability, the tokens' own part of it, bonus, word being written)}."""
         for f in enc:
             keys = list(hyps)
             ctx = np.stack([self.context(k[-2:]) for k in keys])
             lp = _log_softmax(self.join.run(None, {self.jin[0]: np.repeat(f[None], len(keys), 0), self.jin[1]: ctx})[0])
-            total = lp + np.array([hyps[k][0] for k in keys])[:, None]
-            flat = total.reshape(-1)
-            top = np.argpartition(flat, -self.BEAM)[-self.BEAM:]
-            new = {}
-            for j in top:
-                h, t = divmod(int(j), lp.shape[1])
-                own = hyps[keys[h]][1]
-                k = keys[h]
-                if t != 0 and self.words.get(t) != "<unk>":
-                    k, own = k + (t,), own + float(lp[h, t])
-                p = float(flat[j])
-                new[k] = (np.logaddexp(new[k][0], p), max(new[k][1], own)) if k in new else (p, own)
-            hyps = new
+            near, new = min(3 * self.BEAM, lp.shape[1]), {}
+            for h, k in enumerate(keys):
+                p, own, bonus, word = hyps[k]
+                for t in np.argpartition(lp[h], -near)[-near:]:
+                    t, q = int(t), float(lp[h, t])
+                    piece = self.words.get(t, "")
+                    if t == 0 or piece == "<unk>":
+                        key, got = k, (p + q, own, bonus, word)
+                    else:
+                        w, plus = self.hot(word, piece)
+                        key, got = k + (t,), (p + q, own + q, bonus + plus, w)
+                    if key in new:
+                        o = new[key]
+                        got = (float(np.logaddexp(o[0], got[0])), max(o[1], got[1]), got[2], got[3])
+                    new[key] = got
+            hyps = dict(sorted(new.items(), key=lambda x: -x[1][0] - x[1][2])[:self.BEAM])
         return hyps
 
     def begin(self):
@@ -111,7 +146,7 @@ class Sentence:
 
     def __init__(self, model):
         self.m, self.n = model, 0
-        self.state, self.hyps = dict(model.start), {(-1, 0): (0.0, 0.0)}
+        self.state, self.hyps = dict(model.start), {(-1, 0): (0.0, 0.0, 0.0, "")}
 
     def hear(self, pcm):
         """Take in what is new. Each piece of the sound is worked on once."""
@@ -137,9 +172,13 @@ class Sentence:
         t = self._texts(self.hyps)
         return t[0][0] if t else ""
 
+    def _rank(self, item):
+        p, _, bonus, word = item[1]
+        return -p - bonus + (0 if word in WORDS else self.m._like(word))
+
     def _texts(self, hyps):
         got = []
-        for k, (_, own) in sorted(hyps.items(), key=lambda h: -h[1][0]):
+        for k, (_, own, _, _) in sorted(hyps.items(), key=self._rank):
             t = " ".join("".join(self.m.words.get(i, "") for i in k[2:]).replace("\u2581", " ").split())
             if t and t not in [g[0] for g in got]:
                 got.append((t, float(np.exp(own / max(1, len(k) - 2)))))

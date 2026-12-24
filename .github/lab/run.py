@@ -22,25 +22,15 @@ if mode=="google":
     with ThreadPoolExecutor(3) as p:
         for d in I: x=pcm(d["id"]); p.submit(one,"g_raw",d["id"],x); p.submit(one,"g_gain",d["id"],gain(x))
 if mode=="zip":
-    import sherpa_onnx
     m=A[0]
-    import onnxruntime as ort
-    for f in ("encoder","decoder","joiner"):
-        s=ort.InferenceSession(f"{m}/{f}.int8.onnx"); md=s.get_modelmeta().custom_metadata_map
-        print(f,md,[(v.name,v.shape,v.type) for v in s.get_inputs()][:9],[(v.name,v.shape) for v in s.get_outputs()][:9])
-    for name,kw in dict(z_greedy={},z_beam4=dict(decoding_method="modified_beam_search",max_active_paths=4)).items():
-        rec=sherpa_onnx.OnlineRecognizer.from_transducer(tokens=m+"/tokens.txt",encoder=m+"/encoder.int8.onnx",decoder=m+"/decoder.int8.onnx",joiner=m+"/joiner.int8.onnx",model_type="zipformer2",num_threads=4,**kw)
-        for d in I:
-            x=pcm(d["id"]).astype(np.float32)/32768; t=time.time(); s=rec.create_stream(); s.accept_waveform(R,x); s.accept_waveform(R,np.zeros(int(1.5*R),np.float32)); s.input_finished()
-            while rec.is_ready(s): rec.decode_stream(s)
-            out(name,d["id"],rec.get_result(s),(time.time()-t)*1e3)
     if os.path.exists("sigi/stt.py"):
         from sigi import stt
-        for th in (4,2):
-            from pathlib import Path; e=stt.Hebrew(Path(m),threads=th)
+        from pathlib import Path
+        for name,th,beam,hot in (("m_b4h0",4,4,0),("m_b4h3",4,4,.3),("m_b4h6",4,4,.6),("m_b4h10",4,4,1.),("m_b4h15",4,4,1.5),("m_b8h6",4,8,.6),("m_2t",2,4,.6)):
+            e=stt.Hebrew(Path(m),threads=th); e.BEAM,e.HOT=beam,hot
             for d in I:
-                x=pcm(d["id"]); t=time.time(); r=e.write(x); full=(time.time()-t)*1e3
-                q=e.begin(); q.hear(x[:-8000]); t=time.time(); f=q.finish(x); out(f"mine{th}",d["id"],r[0] if r else "",(time.time()-t)*1e3,alt=r[1:],full=round(full),sure=[round(c,3) for _,c in f])
+                x=pcm(d["id"]); q=e.begin(); t=time.time(); q.hear(x[:-8000]); full=(time.time()-t)*1e3; t=time.time(); f=q.finish(x); ms=(time.time()-t)*1e3
+                out(name,d["id"],f[0][0] if f else "",ms,alt=[c for c,_ in f[1:]],full=round(full+ms),sure=[round(c,3) for _,c in f])
 if mode=="whisper":
     exe,model,name=A; p=subprocess.Popen([exe,"-m",model,"--port","8123","-l","he","-t","4","-nt"],stdout=open("w.log","w"),stderr=subprocess.STDOUT)
     def ask(x,**f):
