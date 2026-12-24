@@ -57,6 +57,7 @@ subprocess.Popen("notepad.exe"); time.sleep(3); raise_("Notepad"); D.warm(); tim
 edge=r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 page=pathlib.Path(__file__).with_name("page.html").as_uri()
 for n in (0,1500):
+    value=value_
     subprocess.Popen([edge,"--no-first-run","--no-default-browser-check","--user-data-dir="+os.environ["TEMP"]+"\\e"+str(n),"--new-window",page+f"?n={n}"]); time.sleep(7)
     print("== edge", n, pc.front())
     D.warm(); time.sleep(.8)

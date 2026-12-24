@@ -388,13 +388,13 @@ def _last_input():
 
 def _after(f, t, sure=False):
     """Is the caret right after the text we typed last (t = its note)? sure: only when nothing could have moved it."""
+    if _last_input() == _ours:                           # nothing happened since; the program itself may tell it a bit late
+        return True
     typed, before = _plain(t[1])[-300:], f.before
     if before is None:
         near = f.whole is None or f.whole.endswith(typed)
-        return near and (_last_input() == _ours if sure else time.monotonic() - t[2] < 60)
-    if before.endswith(typed) or before.rstrip() and before.rstrip() == before and before.endswith(typed.rstrip()):      # (a page hides a space at the end)
-        return True
-    return _mixed(f.whole or before) and _last_input() == _ours
+        return near and not sure and time.monotonic() - t[2] < 60
+    return before.endswith(typed)
 
 
 def _text_at(e, m):
@@ -522,8 +522,9 @@ def _erase(what, sure=False):
     if not f or f.kind != "text":
         return None
     mine_ = [t for t in _typed if t[0] == hwnd]
+    follows = bool(mine_) and _after(f, mine_[-1], sure=True)
     if what == "all":
-        if f.whole == "":
+        if f.whole == "" and not follows:
             return ""
         same = lambda t: sorted(_plain(t).replace("\n", "").replace(" ", ""))
         if not sure and (f.whole is None or all(same(f.whole) != same("".join(t[1] for t in mine_[k:])) for k in range(len(mine_)))):      # it isn't only what was dictated now
@@ -536,11 +537,8 @@ def _erase(what, sure=False):
     if f.chosen and what == "last":
         screen.act("key", {"text": "BackSpace"})
         return ""
-    follows = bool(mine_) and _after(f, mine_[-1], sure=True)
     if what == "word":
-        text, mixed = f.before, _mixed(f.whole or f.before or "")
-        if text is None or mixed:
-            text = "".join(t[1] for t in mine_) if follows else None
+        text = "".join(t[1] for t in mine_) if follows else None if _mixed(f.whole or "") else f.before
         if text is None:
             screen.act("key", {"text": "ctrl+BackSpace"})
             _typed[:] = [t for t in _typed if t[0] != hwnd]
@@ -681,6 +679,7 @@ def _find(hwnd, names, kinds):
     i, m = _automation()
     began = time.monotonic()
     while True:
+        total = 0
         for h in _layers(hwnd):                          # an open menu comes before what is under it
             rows = []
             found = i.ElementFromHandle(h).FindAllBuildCache(4, _uia["seen"], _uia["cache"])
@@ -689,12 +688,13 @@ def _find(hwnd, names, kinds):
                 b, name = e.CachedBoundingRectangle, e.CachedName
                 if name and b.right - b.left > 3 and b.bottom - b.top > 3:
                     rows.append((name, e.CachedControlType, (b.left, b.top, b.right, b.bottom), bool(e.CachedIsEnabled), e))
+            total += len(rows)
             one, fits = choose(rows, names, kinds)
             if fits:
                 break
-        if fits or time.monotonic() - began > 0.25:      # a page that nobody asked before is still empty: once more
+        if fits or total > 30 or time.monotonic() - began > 0.3:      # a page that nobody asked before is still empty: once more
             break
-        time.sleep(0.08)
+        time.sleep(0.1)
     if not one:
         return None, fits, ""
     if not one[3]:
