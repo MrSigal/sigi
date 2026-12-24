@@ -17,17 +17,6 @@ jobs:
       - run: pip install -q edge-tts numpy imageio-ffmpeg && python -u .github/lab/corpus.py corpus && ls corpus | wc -l
       - uses: actions/upload-artifact@v4
         with: {name: corpus, path: corpus}
-  google:
-    needs: prep
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: {python-version: "3.12"}
-      - uses: actions/download-artifact@v4
-        with: {name: corpus, path: corpus}
-      - run: pip install -q numpy SpeechRecognition && python .github/lab/run.py google corpus
   zip:
     needs: prep
     runs-on: windows-latest
@@ -52,7 +41,9 @@ jobs:
         with: {python-version: "3.12"}
       - uses: actions/download-artifact@v4
         with: {name: corpus, path: corpus}
-      - run: pip install -q -r requirements.txt && python .github/lab/run.py ears corpus ${{ matrix.s }} 4
+      - run: |
+          mkdir m; for f in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do curl -sSLfo m/$f $HF/ivrit-ai/zipformer2-66m-streaming-he/resolve/ee769a2a13b887f91572eec349458bfb0fe79e7a/sherpa-onnx/$f; done
+          pip install -q -r requirements.txt && python .github/lab/run.py ears corpus ${{ matrix.s }} 4
   whisper:
     needs: prep
     runs-on: windows-latest
@@ -70,5 +61,5 @@ jobs:
         with: {name: corpus, path: corpus}
       - run: |
           curl -sSLfo m.bin $HF/tagidu/ivrit-whisper-large-v3-turbo-ggml-quantized/resolve/540d7736f31952a65efbdff0dc41e2b4b086a197/ggml-ivrit-large-v3-turbo-${{ matrix.q }}.bin
-          curl -sSLfo w.zip https://github.com/ggml-org/whisper.cpp/releases/download/b5907/${{ matrix.b }}.zip; mkdir w; unzip -q w.zip -d w; find w | head -40; sha256sum m.bin
+          curl -sSLfo w.zip https://github.com/ggml-org/whisper.cpp/releases/download/b5907/${{ matrix.b }}.zip; python -m zipfile -e w.zip w; find w | head -40; sha256sum m.bin
           pip install -q numpy && python .github/lab/run.py whisper corpus "$(find w -name whisper-server.exe)" m.bin w_${{ matrix.q }}

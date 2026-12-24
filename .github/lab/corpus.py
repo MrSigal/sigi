@@ -1,12 +1,12 @@
 import asyncio,csv,io,json,os,random,subprocess,sys,tarfile,urllib.request,wave
 import numpy as np, edge_tts, imageio_ffmpeg
-SEM=asyncio.Semaphore(6); R=16000; out=sys.argv[1]; os.makedirs(out,exist_ok=True); H=os.path.dirname(__file__)
+SEM=asyncio.Semaphore(4); R=16000; out=sys.argv[1]; os.makedirs(out,exist_ok=True); H=os.path.dirname(__file__)
 S=open(H+"/sentences.txt",encoding="utf-8").read().split("\n"); S=[s for s in S if s]
 def dec(b):
     p=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i","pipe:0","-f","s16le","-ac","1","-ar","16000","pipe:1"],input=b,stdout=subprocess.PIPE,check=True,timeout=60)
     return np.frombuffer(p.stdout,np.int16).astype(np.float32)
 async def tts(t,v,r):
-    for k in range(4):
+    for k in range(9):
         try:
             async def go(): return b"".join([c["data"] async for c in edge_tts.Communicate(t,v,rate=r).stream() if c["type"]=="audio"])
             async with SEM: b=await asyncio.wait_for(go(),15)
@@ -32,6 +32,11 @@ def cond(x,c,g):
     return np.clip(y+g.normal(0,fl,len(y)),-32768,32767).astype(np.int16)
 def save(n,x):
     with wave.open(f"{out}/{n}.wav","wb") as w: w.setnchannels(1); w.setsampwidth(2); w.setframerate(R); w.writeframes(x.tobytes())
+def pub(i):
+    import base64
+    b=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i",f"{out}/{i}.wav","-f","flac","-compression_level","8","pipe:1"],stdout=subprocess.PIPE,stdin=subprocess.DEVNULL,check=True).stdout
+    b=base64.b64encode(b).decode()
+    for k in range(0,len(b),30000): print("WAV",i,b[k:k+30000])
 async def main():
     idx=[]; bad=["room","noise","quiet","clipped","headset","laptop"]
     V=["he-IL-AvriNeural","he-IL-HilaNeural"]
@@ -56,5 +61,5 @@ async def main():
             x=dec(t.extractfile(m).read()); g=np.random.default_rng(len(idx)); i=f"f{len(idx)}"
             y=np.concatenate([np.zeros(int(.7*R)),x/max(1,level(x))*2500,np.zeros(int(.3*R))])
             save(i,np.clip(y+g.normal(0,12,len(y)),-32768,32767).astype(np.int16)); idx.append(dict(id=i,ref=want[n],cond="real"))
-    json.dump(idx,open(out+"/index.json","w",encoding="utf-8"),ensure_ascii=False); print("IDX",json.dumps(idx,ensure_ascii=False))
+    json.dump(idx,open(out+"/index.json","w",encoding="utf-8"),ensure_ascii=False); [pub(d["id"]) for d in idx]; print("IDX",json.dumps(idx,ensure_ascii=False))
 asyncio.run(main())

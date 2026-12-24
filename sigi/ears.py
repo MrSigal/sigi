@@ -282,11 +282,17 @@ class Ears:
         self._stt.shutdown(wait=False, cancel_futures=True)
         self._judge.shutdown(wait=False, cancel_futures=True)
 
+    def _louder(self, chunk):
+        """The speech detector is deaf to a quiet microphone: give it the loudness it knows."""
+        now = rms(chunk)
+        gain = 2500 / max(now, 8 * (self.noise or 40.0), max(self._history, default=0.0), 1.0)
+        return chunk if gain <= 1.2 else (chunk * min(gain, 10.0)).astype(np.int16)
+
     def speech_prob(self, chunk):
         """0..1: is this chunk human speech?"""
         if self.vad is not None:
             try:
-                return float(self.vad.predict(chunk, frame_size=640))
+                return float(self.vad.predict(self._louder(chunk), frame_size=640))
             except Exception:
                 pass
         return 1.0 if rms(chunk) > max(350.0, (self.noise or 0.0) * 2.5) else 0.0
