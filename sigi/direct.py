@@ -591,7 +591,7 @@ def _back(gone):
 
 
 # ------------------------------------------------ pressing
-SEARCH = 0.4                                             # seconds: longer than that, the brain with its picture is the better way
+SEARCH = 0.6                                             # seconds: longer than that, the brain with its picture is the better way
 _SAME = [{apps._key(w) for w in row.split("|")} for row in (
     "שמור|שמירה|לשמור|save", "ביטול|בטל|לבטל|cancel", "אישור|אשר|ok|okay|אוקיי|אוקי", "סגור|סגירה|לסגור|close", "הבא|next",
     "חזור|חזרה|אחורה|הקודם|back|previous", "המשך|להמשיך|המשיכי|continue", "מחק|מחיקה|למחוק|delete", "שלח|שליחה|לשלוח|send|submit",
@@ -692,7 +692,7 @@ def _find(hwnd, names, kinds):
             one, fits = choose(rows, names, kinds)
             if fits:
                 break
-        if fits or time.monotonic() - began > 0.15:      # a page that nobody asked before is still empty: once more
+        if fits or time.monotonic() - began > 0.25:      # a page that nobody asked before is still empty: once more
             break
         time.sleep(0.08)
     if not one:

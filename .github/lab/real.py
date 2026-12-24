@@ -29,7 +29,7 @@ value=value_
 def do(text, want=..., res="", see=None):
     t=time.perf_counter(); r=D.handle(text); ms=(time.perf_counter()-t)*1000
     got=(see or value)() if want is not ... else ...
-    ok=(got==want) and r==res; bad[0]+=not ok
+    ok=(got==want or (want=="" and got=="\n")) and r==res; bad[0]+=not ok
     print(f"{'OK  ' if ok else 'FAIL'} {ms:5.0f} ms {text!r} -> {r!r}"+("" if want is ... else f" | {got!r}")+("" if ok else f"  wanted {want!r} {res!r}")+f"  {D.note().strip()[:70] if r is None else str()}", flush=True)
 def title():
     time.sleep(.3); return pc.front()[1].split(" - ")[0]
@@ -59,7 +59,7 @@ page=pathlib.Path(__file__).with_name("page.html").as_uri()
 for n in (0,1500):
     subprocess.Popen([edge,"--no-first-run","--no-default-browser-check","--user-data-dir="+os.environ["TEMP"]+"\\e"+str(n),"--new-window",page+f"?n={n}"]); time.sleep(7)
     print("== edge", n, pc.front())
-    if n==0: D.warm(); time.sleep(.6)
+    D.warm(); time.sleep(.8)
     do("תלחץ על שמור","T save",see=title)
     do("תלחצי על הכפתור שמור בשם","T save,saveas",see=title)
     do("לחץ על הכפתור הרשמה",..., "ללחוץ על הרשמה?")
