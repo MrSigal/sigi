@@ -1063,13 +1063,19 @@ class Screen:
         with self._holding(chord[:-1]):
             with self._holding(chord[-1:]):
                 time.sleep(0.03)
-            wait(0.1)
-        end = time.monotonic() + 0.8
+            end = time.monotonic() + 0.4                    # let go of alt only once the list is there: earlier it can stay open
+            while self.pc.front()[2] not in SWITCHER and time.monotonic() < end:
+                wait(0.01)
+            wait(0.06)
+        end, stuck = time.monotonic() + 1.2, time.monotonic() + 0.5
         while time.monotonic() < end:
             h, _, kind = self.pc.front()
             if h and h != was and kind not in SWITCHER:
                 wait(0.1)                                   # Windows still puts it first in its list
                 return
+            if kind in SWITCHER and time.monotonic() > stuck:
+                self._tap(["enter"])                        # it missed that alt was let go
+                stuck = end
             wait(0.02)
 
     def _do_key(self, a):
