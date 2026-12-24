@@ -299,15 +299,19 @@ _FIXES = [(re.compile(rx), to) for rx, to in (
 
 def tidy(text):
     """The reading as an order: without the model's full stop and the comma after "תקליד"."""
-    text = re.sub(r"[\s.,]+$", "", " ".join((text or "").split()))
+    text = re.sub(r"[\u200e\u200f\u202a-\u202e]", "", text or "")       # (Google marks the direction of English)
+    text = re.sub(r"[\s.,]+$", "", " ".join(text.split()))
     for rx, to in _FIXES:
         text = rx.sub(to, text)
     return text
 
 
 def readable(text):
-    """Is this something he could have said: Hebrew, English names, numbers. Not another alphabet or a lone letter."""
-    if re.search(r"[\u0400-\u04ff\u0600-\u06ff]", text):
+    """Is this something he could have said: Hebrew, English names, numbers. Not another alphabet, a lone letter, a hum,
+    or a whole English sentence (a film)."""
+    if re.search(r"[\u0400-\u04ff\u0600-\u06ff]", text) or re.fullmatch(r"(?:א[המ]+[ ,.]*)+", text):
+        return False
+    if len(text.split()) > 3 and not re.search(r"[\u05d0-\u05ea]", text):
         return False
     return len(re.findall(r"[\u05d0-\u05eaA-Za-z]", text)) >= 2 or bool(re.search(r"\d", text))
 
