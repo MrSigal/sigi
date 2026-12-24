@@ -525,6 +525,7 @@ def read_window_text():
 
 # ---------------------------------------------------------------- the screen
 TERMINALS = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow", "mintty", "VirtualConsoleClass", "PuTTY"}
+SWITCHER = {"XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "ForegroundStaging", "TaskSwitcherWnd"}      # the list of alt+tab
 # Windows where a written line can start a program: Start and its search, the Run box, folders, file dialogs
 SHELL = {"Windows.UI.Core.CoreWindow", "Shell_TrayWnd", "#32770", "CabinetWClass", "ExploreWClass", "Progman", "WorkerW"}
 COMMAND = re.compile(r"""^\W*(?:[^"]*[\\/])?(?:cmd|powershell(?:_ise)?|pwsh|wscript|cscript|mshta|rundll32|regsvr32|msiexec|certutil|
@@ -1050,8 +1051,26 @@ class Screen:
             # / or ? or a Hebrew letter: the character itself (on a Hebrew keyboard the / key is another one)
             self.pc.write(chord[0])
             return
+        if chord[-1] == "tab" and "alt" in chord:
+            self._switch(chord)
+            return
         with self._holding(chord):
-            time.sleep(0.08 if chord[-1] == "tab" and "alt" in chord else 0.01)     # the list of windows misses a quicker one
+            time.sleep(0.01)
+
+    def _switch(self, chord):
+        """alt+tab: the list of windows misses a quick one, and the next keys must wait for the other window."""
+        was = self.pc.front()[0]
+        with self._holding(chord[:-1]):
+            with self._holding(chord[-1:]):
+                time.sleep(0.03)
+            wait(0.1)
+        end = time.monotonic() + 0.8
+        while time.monotonic() < end:
+            h, _, kind = self.pc.front()
+            if h and h != was and kind not in SWITCHER:
+                wait(0.1)                                   # Windows still puts it first in its list
+                return
+            wait(0.02)
 
     def _do_key(self, a):
         presses = chords(a["text"])

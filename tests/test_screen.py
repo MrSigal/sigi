@@ -405,6 +405,14 @@ def test_waits_for_a_field_that_opens_after_the_click(lab, monkeypatch):
     assert time.monotonic() - t < 0.5 and pc.typed() == "abefgh"
 
 
+def test_alt_tab_waits_for_the_other_window(lab, monkeypatch):
+    s, pc = lab()
+    fronts = [(77, "", "Notepad")] * 4 + [(5, "", "XamlExplorerHostIslandWindow"), (88, "", "Chrome_WidgetWin_1")]
+    monkeypatch.setattr(pc, "front", lambda: fronts.pop(0) if len(fronts) > 1 else fronts[0])
+    s.act("key", {"text": "alt+Tab"})
+    assert len(fronts) == 1 and pc.keys() == [(18, True), (9, True), (9, False), (18, False)]
+
+
 def test_waits_until_the_window_has_the_keyboard(lab, monkeypatch):
     s, pc = lab()
     left = [False, False, True]

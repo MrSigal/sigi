@@ -591,6 +591,11 @@ def notepad_tests(edge):
         assert until(u.GetForegroundWindow, edge, 4) == edge, f"alt+tab: {screen.pc.front()}"
         act("key", text="alt+Tab")
         assert until(u.GetForegroundWindow, note[0], 4) == note[0], f"alt+tab back: {screen.pc.front()}"
+        for i in range(12 if os.environ.get("SIGI_LAB") else 0):
+            want = note[0] if i % 2 else edge
+            act("key", text="alt+Tab")
+            print("DEBUG", i, screen.pc.front(), u.GetForegroundWindow() == want)
+            until(u.GetForegroundWindow, want, 2)
         act("key", text="win+d")
         assert until(front_class, lambda c: c in ("Progman", "WorkerW"), 4) in ("Progman", "WorkerW"), front_class()
         act("key", text="win+d")
