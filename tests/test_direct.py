@@ -78,7 +78,7 @@ def test_pressing(text, want):
 @pytest.mark.parametrize("wanted,name,fits", [
     ("שמור", "שמור", 1), ("שמור", "שמור (&S)\tCtrl+S", 1), ("שמור", "&Save", 1), ("הרשמה", "ההרשמה", 1), ("הירשם", "הרשם", 1), ("תזכור אותי", "תזכור אותי.", 1),
     ("הרשמה", "הרשמה לניוזלטר", 1), ("סייב", "Save", 1), ("ביטול", "Cancel", 1), ("bluetooth", "Bluetooth & devices", 1), ("בלוטות", "Bluetooth", 1), ("הבא", "Next", 1),
-    ("הרשמה", "ביטול הרשמה", 0), ("save", "Don't save", 0), ("לשמור", "לא לשמור", 0), ("עמוד ראשי 12", "עמוד ראשי 13", 0), ("שמור", "שלח", 0), ("שמור", "שומר מסך", 0),
+    ("colors", "Colors, Accent color, transparency effects, color theme", 1), ("הרשמה", "ביטול הרשמה", 0), ("save", "Don't save", 0), ("לשמור", "לא לשמור", 0), ("עמוד ראשי 12", "עמוד ראשי 13", 0), ("שמור", "שלח", 0), ("שמור", "שומר מסך", 0),
     ("שמור", "", 0), ("הרשמה", "הרשמה נפתחה אתמול בשעה שמונה בערב לכולם", 0), ("שלח", "שלך", 0),
 ])
 def test_rate(wanted, name, fits):
@@ -175,6 +175,17 @@ def test_dictation(pad):
     assert not D.mode.is_set()
     D.handle("תקליד")                                     # only the verb
     assert D.mode.is_set() and D.handle("סיגי, מה השעה") is None and not D.mode.is_set()
+
+
+def test_a_line_in_two_languages(pad, monkeypatch):
+    """Browsers tell such a line in another order."""
+    monkeypatch.setattr(D, "_where", lambda: (7, D.Field("text", " ".join(reversed(pad.text.split())), "", None)))
+    D.handle("תקליד שלום Hello")
+    D.handle("תקליד עולם גדול")
+    assert pad.text == "שלום Hello עולם גדול"
+    D.handle("תמחק את המילה האחרונה")
+    D.handle("תמחק את זה")
+    assert pad.text == "שלום Hello"
 
 
 def test_a_program_that_tells_nothing(pad):

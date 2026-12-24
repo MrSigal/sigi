@@ -367,7 +367,22 @@ class Field:
 
 
 def _plain(t):
-    return (t or "").replace("\r\n", "\n").replace("\r", "\n").replace("\ufffc", "").replace("\u200b", "")
+    return (t or "").replace("\r\n", "\n").replace("\r", "\n").replace("\ufffc", "").replace("\u200b", "").replace("\xa0", " ")
+
+
+def _mixed(t):
+    """Hebrew with English or digits: browsers tell such a line in the order it looks, not in the order it was typed."""
+    return bool(re.search(r"[א-ת]", t) and re.search(r"[A-Za-z0-9]", t))
+
+
+def _after(f, t):
+    """Is the caret right after the text we typed last (t = its note)?"""
+    mine_, before = _plain(t[1]), f.before
+    if before is None and f.whole is None:
+        return time.monotonic() - t[2] < 60
+    if any(x is not None and x.endswith(mine_[-300:]) for x in (before, f.whole if before is None or _mixed(before) else None)):
+        return True
+    return before is not None and _mixed(before) and time.monotonic() - t[2] < 60 and set(mine_[-300:].split()) <= set(re.split(r"\s+", before))
 
 
 def _text_at(e, m):
@@ -407,7 +422,7 @@ def _look():
     f = Field("text")
     try:
         if value:
-            f.whole = _plain(e.GetCurrentPropertyValue(30045))[:4000]
+            f.whole = _plain(e.GetCurrentPropertyValue(30045))
             if not f.whole:
                 f.before = ""
         doc, sel = _text_at(e, m) if text else (None, None)
@@ -437,8 +452,15 @@ def _where():
     """(window, Field or None when it can't be known)"""
     from sigi import screen as s
     s.step_aside()
+    s.wait(0.08 - (time.monotonic() - s.screen.acted))   # a click just before this moves the keyboard
     hwnd, _, cls = s.screen.pc.front()
-    return hwnd, Field("terminal") if cls in s.TERMINALS else _ask_windows(_look, 1.5)
+    if cls in s.TERMINALS:
+        return hwnd, Field("terminal")
+    f = _ask_windows(_look, 1.5)
+    while f and not f.kind and time.monotonic() - s.screen.acted < 0.5:
+        s.wait(0.05)
+        f = _ask_windows(_look, 1.5)
+    return hwnd, f
 
 
 _NO = {"password": "זה שדה של סיסמה. אותו תמלא אתה.", "terminal": "בחלון פקודות אני לא מקליד."}
@@ -461,8 +483,7 @@ def _type(ops):
             if STOP.is_set():
                 raise Stopped()
             if op == "text":
-                if not n and last and not f.chosen and re.match(r"[\w\"'(]", what) and not last[1][-1].isspace() \
-                        and (time.monotonic() - last[2] < 60 if f.before is None else f.before.endswith(last[1][-20:])):
+                if not n and last and not f.chosen and re.match(r"[\w\"'(]", what) and not last[1][-1].isspace() and _after(f, last):
                     what = " " + what                    # goes on where the last sentence ended
                 screen.act("type", {"text": what})
                 done += what
@@ -491,8 +512,8 @@ def _erase(what, sure=False):
     if what == "all":
         if f.whole == "":
             return ""
-        own = _plain("".join(t[1] for t in mine_)).strip()
-        if not sure and (f.whole is None or f.whole.strip() != own):      # it isn't only what was dictated now
+        same = lambda t: sorted(_plain(t).replace("\n", "").replace(" ", ""))
+        if not sure and (f.whole is None or same(f.whole) != same("".join(t[1] for t in mine_))):      # it isn't only what was dictated now
             _pending = (lambda: _erase("all", True)), time.monotonic()
             return "למחוק את כל הטקסט?"
         screen.act("key", {"text": "ctrl+a"})
@@ -502,18 +523,21 @@ def _erase(what, sure=False):
     if f.chosen and what == "last":
         screen.act("key", {"text": "BackSpace"})
         return ""
+    follows = bool(mine_) and _after(f, mine_[-1])
     if what == "word":
-        if f.before is None:
+        text = mine_[-1][1] if follows and (f.before is None or _mixed(f.before)) else f.before
+        if text is None or text is f.before and _mixed(text):
             screen.act("key", {"text": "ctrl+BackSpace"})
             _typed[:] = [t for t in _typed if t[0] != hwnd]
             return ""
-        n = len(re.search(r"\S*\s*$", f.before)[0])
+        gone = re.search(r"\S*\s*$", text)[0]
     else:
-        if not mine_ or (time.monotonic() - mine_[-1][2] > 60 if f.before is None else not f.before.endswith(mine_[-1][1][-300:])):
+        if not follows:
             return None
-        n = len(mine_[-1][1])
+        gone = mine_[-1][1]
+    n = len(gone)
     if n:
-        _back(n)
+        _back(gone)
         while n and mine_:                               # keep the notes true
             t = mine_.pop()
             cut = min(n, len(t[1]))
@@ -523,9 +547,10 @@ def _erase(what, sure=False):
     return ""
 
 
-def _back(n):
-    """Delete n characters before the caret: mark them all at once if that program can, otherwise one by one."""
+def _back(gone):
+    """Delete this text before the caret: mark it all at once if that program can, otherwise one by one."""
     from sigi.screen import screen
+    n = len(gone)
 
     def mark():
         i, m = _automation()
@@ -534,7 +559,7 @@ def _back(n):
             return False
         r = _before(doc, sel, n)
         want = r.GetText(-1)
-        if len(_plain(want)) != n:
+        if sorted(_plain(want)) != sorted(_plain(gone)):
             return False
         r.Select()
         for _ in range(20):
@@ -585,6 +610,8 @@ def rate(wanted, name):
         return 0.97
     if re.findall(r"\d+", wanted) != re.findall(r"\d+", name) or bool(_OPPOSITE.search(wanted)) != bool(_OPPOSITE.search(name)):
         return 0.0                                       # "הרשמה" is not "ביטול הרשמה", nor is 12 almost 13
+    if apps._key(re.split(r"[,.:;|\n]\s| [-–] ", name)[0]) == a:
+        return 0.96                                      # "Colors, Accent color, transparency effects"
     if len(name.split()) > len(wanted.split()) + 4:
         return 0.0                                       # a whole mail in a list, say
     return apps._score(*(re.sub(r"(?<!\S)ה(?=\w{2})", "", x) for x in (wanted, name)))
@@ -638,15 +665,17 @@ def _find(hwnd, names, kinds):
     i, m = _automation()
     end = time.monotonic() + SEARCH
     while True:
-        rows = []
-        for h in _layers(hwnd):
+        for h in _layers(hwnd):                          # an open menu comes before what is under it
+            rows = []
             found = i.ElementFromHandle(h).FindAllBuildCache(4, _uia["seen"], _uia["cache"])
             for n in range(found.Length):
                 e = found.GetElement(n)
                 b, name = e.CachedBoundingRectangle, e.CachedName
                 if name and b.right - b.left > 3 and b.bottom - b.top > 3:
                     rows.append((name, e.CachedControlType, (b.left, b.top, b.right, b.bottom), bool(e.CachedIsEnabled), e))
-        one, fits = choose(rows, names, kinds)
+            one, fits = choose(rows, names, kinds)
+            if fits:
+                break
         if fits or time.monotonic() > end - 0.2:         # a page that nobody asked before is still empty: once more
             break
         time.sleep(0.08)
