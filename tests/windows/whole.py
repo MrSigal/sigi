@@ -211,8 +211,9 @@ class Server(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/event":
-            self.events.append((time.time(), body["what"], body["id"], body.get("v")))
-            note("page", f"{body['what']} {body['id']} {body.get('v')}")
+            self.events.append((time.time(), body["what"], body["id"], body.get("v"), body["n"]))
+            if body["what"] == "click":
+                note("page", f"click {body['id']}")
             return self.send("text/plain", b"")
         n, step = self.claude.next(body)
         note("asked", f"#{n}")
@@ -302,10 +303,10 @@ def play(app, room, clips):
         assert until(lambda: not (app.said or app.tasks or app.working or app.ears._holding), True, limit), "still busy"
 
     def events(since, what="click"):
-        return [e[2] for e in Server.events if e[0] >= since and e[1] == what]
+        return [e[2] for e in sorted(Server.events, key=lambda e: e[4]) if e[0] >= since and e[1] == what]
 
     def value(name):
-        return next((e[3] for e in reversed(Server.events) if e[1] == "input" and e[2] == name), "")
+        return max([(e[4], e[3]) for e in Server.events if e[1] == "input" and e[2] == name], default=(0, ""))[1]
 
     def shown(text, since, limit=5):
         return until(lambda: any(e[0] >= since and text in bare(e[1] + " " + e[2]) for e in seen()), True, limit)

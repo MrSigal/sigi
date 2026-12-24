@@ -12,7 +12,8 @@ label{display:block;margin:12px 0}input:not([type=checkbox]){font:inherit;width:
 <label><input type="checkbox" id="agree" aria-label="אני מסכים">אני מסכים</label>
 <button id="save">שמור</button><button id="blue">כחול</button><button id="red">אדום</button></main>
 <script>
-const tell = (what, id, v) => fetch('/event', {method: 'POST', body: JSON.stringify({what, id, v})});
+let n = 0;
+const tell = (what, id, v) => fetch('/event', {method: 'POST', body: JSON.stringify({n: ++n, what, id, v})});
 addEventListener('click', e => e.target.id && tell('click', e.target.id, e.target.checked), true);
 addEventListener('input', e => tell('input', e.target.id, e.target.value), true);
 </script></html>
